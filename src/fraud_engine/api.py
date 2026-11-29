@@ -255,8 +255,13 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
         }
         if checks:
             body["dependencies"] = checks
+        if eng.model_sha256 is not None:
+            body["model_sha256"] = eng.model_sha256
+            body["model_pinned"] = settings.model_sha256 is not None
         if eng.shadow_model_version is not None:
             body["shadow_model_version"] = eng.shadow_model_version
+        if eng.shadow_model_sha256 is not None:
+            body["shadow_model_sha256"] = eng.shadow_model_sha256
         if not healthy:
             return JSONResponse(status_code=503, content=body)
         return body

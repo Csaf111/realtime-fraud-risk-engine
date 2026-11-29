@@ -38,7 +38,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, precision_score, recall_score, roc_auc_score
 from sklearn.utils.class_weight import compute_sample_weight
 
-from .artifacts import ScoringModel
+from .artifacts import ScoringModel, sha256_file
 from .drift import ScoreReference
 from .feature_drift import FeatureReference
 from .features import FEATURE_NAMES
@@ -519,7 +519,10 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(fsum, indent=2))
         print(f"Saved candidate model to {a.out}")
         print(f"Saved feature drift reference to {fm['feature_reference']['path']}")
-        print(f"Deploy as a shadow model first: FRE_SHADOW_MODEL_PATH={a.out}")
+        print(
+            f"Deploy as a shadow model first: FRE_SHADOW_MODEL_PATH={a.out} "
+            f"FRE_SHADOW_MODEL_SHA256={sha256_file(a.out)}"
+        )
         return
 
     if a.synthetic:
@@ -561,6 +564,7 @@ def main(argv: list[str] | None = None) -> None:
             f"FRE_RULES_FLOOR={a.rules_floor}"
         )
     print(f"Saved model to {a.out}")
+    print(f"Pin it: FRE_MODEL_SHA256={sha256_file(a.out)}")
     print(f"Saved drift score reference to {m['score_reference']['path']}")
     print(f"Saved feature drift reference to {m['feature_reference']['path']}")
 

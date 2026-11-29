@@ -445,6 +445,25 @@ you need a strict order.
 recall) on a future, gapped test window. It also writes `models/baseline.metrics.json`
 with the split boundaries and the leakage report.
 
+### Pinning the model artifact (SHA-256)
+
+Training prints the artifact's digest (`Pin it: FRE_MODEL_SHA256=…`; `train --feedback`
+prints `FRE_SHADOW_MODEL_SHA256=…`). Deploy it next to the path:
+
+```bash
+FRE_MODEL_PATH=models/baseline.json \
+FRE_MODEL_SHA256=$(sha256sum models/baseline.json | cut -d' ' -f1) make run
+```
+
+The engine hashes the exact bytes it is about to parse (read once, so there is no
+check-then-reopen race) and refuses to start with `ArtifactIntegrityError` on a mismatch,
+so a swapped, truncated or stale file on a volume never scores traffic. A failed start
+keeps the replica out of rotation (readiness never goes green). `/ready` reports
+`model_sha256` (always, when a file was loaded) and `model_pinned`, plus
+`shadow_model_sha256` for a shadow candidate, so you can confirm every replica serves
+the same bytes. Digests are case-insensitive and may carry a `sha256:` prefix. Setting a
+pin without its path is a configuration error.
+
 ### Thresholds from an alert budget
 
 Ops teams size queues in capacity, not probabilities. Pass the share of traffic you can
@@ -582,7 +601,8 @@ docker compose up --build                  # same, via compose
 The image is multi-stage and runs as a non-root user. It contains only the serving
 dependencies (FastAPI, Uvicorn, Pydantic; no pandas or scikit-learn) and has a built-in
 `HEALTHCHECK`. To serve a model, mount `models/` and set
-`FRE_MODEL_PATH=/app/models/baseline.json`.
+`FRE_MODEL_PATH=/app/models/baseline.json` (and pin it with `FRE_MODEL_SHA256`, see
+[Pinning the model artifact](#pinning-the-model-artifact-sha-256)).
 
 ## CI/CD and branches
 
@@ -623,7 +643,9 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_FEATURE_REFERENCE_PATH` | unset | Training per-feature reference; enables `fre_feature_psi` |
 | `FRE_DRIFT_WINDOW` | `5000` | Live scores / feature vectors in the rolling PSI windows |
 | `FRE_DRIFT_MIN_SAMPLES` | `500` | Observations needed before PSI is reported |
+| `FRE_MODEL_SHA256` | unset | Pinned SHA-256 of the `FRE_MODEL_PATH` file; startup fails on a mismatch. Requires `FRE_MODEL_PATH` |
 | `FRE_SHADOW_MODEL_PATH` | unset | Candidate model scored in shadow mode: same features, never affects the response; compared via `fre_shadow_*` metrics |
+| `FRE_SHADOW_MODEL_SHA256` | unset | Pinned SHA-256 of the `FRE_SHADOW_MODEL_PATH` file; startup fails on a mismatch |
 | `FRE_LABEL_PENDING_CAPACITY` | `100000` | Served decisions kept awaiting a delayed label (`0` disables `/v1/labels`) |
 | `FRE_LABEL_WINDOW` | `5000` | Labelled outcomes in the rolling precision/recall window |
 | `FRE_FEEDBACK_LOG_PATH` | unset | JSONL file of served features joined to delayed labels, for retraining |
@@ -694,6 +716,7 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Shared idempotency across replicas: Redis `SET NX` claims with a lease, compare-and-set completion, TTL retention (`FRE_IDEMPOTENCY_BACKEND=redis`, `fre_idempotency_lease_lost_total`)
 - [x] Dependency-aware readiness: `/ready` pings the Redis velocity / idempotency backends and returns `503 not_ready` while one is unreachable (no secrets in the probe body)
 - [x] Optional API-key authentication before body parsing, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
+- [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 
 ## Acknowledgements
 

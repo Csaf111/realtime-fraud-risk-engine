@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+from .artifacts import normalize_sha256
 from .auth import parse_keys, validate_keys
 from .limits import DEFAULT_MAX_BODY_BYTES, MIN_MAX_BODY_BYTES
 
@@ -78,6 +79,10 @@ class Settings:
             :mod:`fraud_engine.auth`). Empty (default) leaves them unauthenticated.
         label_api_keys: keys accepted on ``POST /v1/labels``. Empty falls back to
             ``api_keys``. Both are excluded from ``repr`` so they never reach a log.
+        model_sha256: optional pinned SHA-256 of the ``model_path`` file. When set, the
+            engine refuses to start if the artifact's digest differs (see
+            :mod:`fraud_engine.artifacts`). Stored lower-cased without a ``sha256:`` prefix.
+        shadow_model_sha256: the same pin for ``shadow_model_path``.
     """
 
     review_threshold: float = 0.5
@@ -107,6 +112,8 @@ class Settings:
     idempotency_key_prefix: str = "fre:idempotency"
     api_keys: tuple[str, ...] = field(default=(), repr=False)
     label_api_keys: tuple[str, ...] = field(default=(), repr=False)
+    model_sha256: str | None = None
+    shadow_model_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.review_threshold <= self.block_threshold <= 1.0:
@@ -151,6 +158,20 @@ class Settings:
             raise ValueError("idempotency_key_prefix must differ from redis_key_prefix")
         validate_keys("api_keys", self.api_keys)
         validate_keys("label_api_keys", self.label_api_keys)
+        self._check_pin("model_sha256", "model_path")
+        self._check_pin("shadow_model_sha256", "shadow_model_path")
+
+    def _check_pin(self, pin_field: str, path_field: str) -> None:
+        pin = getattr(self, pin_field)
+        if pin is None:
+            return
+        if not getattr(self, path_field):
+            raise ValueError(f"{pin_field} requires {path_field}")
+        try:
+            normalized = normalize_sha256(pin)
+        except ValueError as exc:
+            raise ValueError(f"{pin_field}: {exc}") from None
+        object.__setattr__(self, pin_field, normalized)  # frozen dataclass
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -182,4 +203,6 @@ class Settings:
             idempotency_key_prefix=os.getenv("FRE_IDEMPOTENCY_KEY_PREFIX") or "fre:idempotency",
             api_keys=parse_keys(os.getenv("FRE_API_KEYS")),
             label_api_keys=parse_keys(os.getenv("FRE_LABEL_API_KEYS")),
+            model_sha256=os.getenv("FRE_MODEL_SHA256") or None,
+            shadow_model_sha256=os.getenv("FRE_SHADOW_MODEL_SHA256") or None,
         )
