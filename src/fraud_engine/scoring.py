@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import __version__
-from .artifacts import ScoringModel, load_model
+from .artifacts import ScoringModel, load_model_verified
 from .config import Settings
 from .features import compute_features
 from .rules import DEFAULT_RULES, Rule, RuleContext, evaluate_rules
@@ -81,18 +81,35 @@ class RiskEngine:
         self.rules = rules
         self.rule_ctx = RuleContext(high_amount_threshold=self.settings.high_amount_threshold)
         self.model = model
+        # SHA-256 of the artifact file actually loaded (None for injected models).
+        self.model_sha256: str | None = None
         if self.model is None and self.settings.model_path:
-            self.model = load_model(self.settings.model_path)
-            log.info("Loaded model %s from %s", self.model.version, self.settings.model_path)
+            # A pinned digest that doesn't match raises ArtifactIntegrityError: never serve
+            # a swapped or stale artifact.
+            self.model, self.model_sha256 = load_model_verified(
+                self.settings.model_path, self.settings.model_sha256
+            )
+            log.info(
+                "Loaded model %s from %s (sha256 %s, %s)",
+                self.model.version,
+                self.settings.model_path,
+                self.model_sha256,
+                "pinned" if self.settings.model_sha256 else "unpinned",
+            )
         self.shadow_model = shadow_model
+        self.shadow_model_sha256: str | None = None
         if self.shadow_model is None and self.settings.shadow_model_path:
             # Fail fast on a bad artifact at startup (caught by readiness during a rollout)
             # rather than silently running without the comparison the operator asked for.
-            self.shadow_model = load_model(self.settings.shadow_model_path)
+            self.shadow_model, self.shadow_model_sha256 = load_model_verified(
+                self.settings.shadow_model_path, self.settings.shadow_model_sha256
+            )
             log.info(
-                "Loaded shadow model %s from %s",
+                "Loaded shadow model %s from %s (sha256 %s, %s)",
                 self.shadow_model.version,
                 self.settings.shadow_model_path,
+                self.shadow_model_sha256,
+                "pinned" if self.settings.shadow_model_sha256 else "unpinned",
             )
 
     @property

@@ -72,8 +72,12 @@ flowchart TD
     parity -- ok --> eval
     fit --> eval["Evaluate on test<br/>model vs rules-only"]
     eval --> art[("models/baseline.json<br/>+ metrics.json<br/>+ score_reference.json")]
-    art -. "FRE_MODEL_PATH" .-> serve["API / container"]
+    art -. "FRE_MODEL_PATH<br/>+ FRE_MODEL_SHA256 pin" .-> serve["API / container"]
 ```
+
+The serving side verifies the artifact's SHA-256 against `FRE_MODEL_SHA256` (and
+`FRE_SHADOW_MODEL_SHA256`) on the bytes it parses, and refuses to start on a mismatch.
+`/ready` exposes the loaded digests so a rollout can be checked replica by replica.
 
 ## 4. Scoring and explainability
 
