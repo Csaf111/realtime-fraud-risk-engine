@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from fraud_engine.artifacts import load_model
+from fraud_engine.artifacts import load_model, sha256_file
 from fraud_engine.config import Settings
 from fraud_engine.features import FEATURE_NAMES
 from fraud_engine.feedback import FeedbackLog, FeedbackRecord
@@ -136,6 +136,7 @@ def test_cli_feedback(tmp_path: Path, capsys):
     assert json.loads(out.read_text())["version"] == "c"
     assert "served_baseline" in printed
     assert f"FRE_SHADOW_MODEL_PATH={out}" in printed
+    assert f"FRE_SHADOW_MODEL_SHA256={sha256_file(out)}" in printed
 
 
 @pytest.mark.parametrize(

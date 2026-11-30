@@ -29,6 +29,9 @@ sequenceDiagram
     participant M as Model (optional)
 
     C->>A: POST /v1/score {transaction}
+    opt FRE_API_KEYS set
+        A-->>C: 401 if the API key is missing / invalid (before the body is read)
+    end
     A->>A: Pydantic validation (rejects isFraud / unknown fields → 422)
     opt transaction_id seen before (IdempotencyCache)
         A-->>C: 200 original result (x-idempotent-replay), or 409 if the payload differs
@@ -69,8 +72,12 @@ flowchart TD
     parity -- ok --> eval
     fit --> eval["Evaluate on test<br/>model vs rules-only"]
     eval --> art[("models/baseline.json<br/>+ metrics.json<br/>+ score_reference.json")]
-    art -. "FRE_MODEL_PATH" .-> serve["API / container"]
+    art -. "FRE_MODEL_PATH<br/>+ FRE_MODEL_SHA256 pin" .-> serve["API / container"]
 ```
+
+The serving side verifies the artifact's SHA-256 against `FRE_MODEL_SHA256` (and
+`FRE_SHADOW_MODEL_SHA256`) on the bytes it parses, and refuses to start on a mismatch.
+`/ready` exposes the loaded digests so a rollout can be checked replica by replica.
 
 ## 4. Scoring and explainability
 

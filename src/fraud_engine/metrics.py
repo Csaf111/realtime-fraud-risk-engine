@@ -39,6 +39,15 @@ shared :class:`~fraud_engine.idempotency_redis.RedisIdempotencyStore`) is attach
 ``fre_idempotent_replays_total`` counts retried ``transaction_id`` requests answered from the
 cache. Replays are *not* re-observed in the decision, score or drift series, so retries
 can't skew them.
+
+When API-key authentication is enabled (``FRE_API_KEYS`` / ``FRE_LABEL_API_KEYS``),
+``fre_auth_failures_total{scope, reason}`` counts rejected ``/v1`` requests. Keys are never
+exported.
+
+The API attaches an :class:`~fraud_engine.http_metrics.HttpMetrics`, which adds
+``fre_http_responses_total{route, status}`` and ``fre_http_request_duration_ms{route}`` for
+every HTTP response, including the ones rejected before a handler runs (see
+:mod:`fraud_engine.http_metrics`).
 """
 
 from __future__ import annotations
@@ -47,8 +56,10 @@ import threading
 from collections import Counter
 from collections.abc import Iterable
 
+from .auth import ApiKeyAuth
 from .drift import SCORE_BUCKETS, DriftMonitor
 from .feature_drift import FeatureDriftMonitor
+from .http_metrics import HttpMetrics
 from .idempotency import IdempotencyBackend
 from .outcomes import OutcomeTracker
 from .state import VelocityStore
@@ -66,8 +77,12 @@ class Metrics:
         outcomes: OutcomeTracker | None = None,
         velocity: VelocityStore | None = None,
         idempotency: IdempotencyBackend | None = None,
+        auth: ApiKeyAuth | None = None,
+        http: HttpMetrics | None = None,
     ) -> None:
         self.drift = drift
+        self.http = http
+        self.auth = auth
         self.idempotency = idempotency
         self.velocity = velocity
         self.outcomes = outcomes
@@ -207,6 +222,10 @@ class Metrics:
             lines += self._render_velocity(self.velocity)
         if self.idempotency is not None:
             lines += self.idempotency.render()
+        if self.auth is not None and self.auth.any_enabled:
+            lines += self.auth.render()
+        if self.http is not None:
+            lines += self.http.render()
         return "\n".join(lines) + "\n"
 
     @staticmethod

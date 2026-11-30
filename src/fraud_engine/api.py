@@ -14,10 +14,12 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from . import __version__
+from .auth import ApiKeyAuth, ApiKeyMiddleware
 from .config import Settings
 from .drift import DriftMonitor, ScoreReference
 from .feature_drift import FeatureDriftMonitor, FeatureReference
 from .feedback import FeedbackLog
+from .http_metrics import HttpMetrics, HttpMetricsMiddleware
 from .idempotency import (
     IdempotencyBackend,
     IdempotencyConflictError,
@@ -165,6 +167,8 @@ def _feature_drift_monitor(settings: Settings) -> FeatureDriftMonitor | None:
 
 def create_app(settings: Settings | None = None, engine: RiskEngine | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
+    auth = ApiKeyAuth(settings.api_keys, settings.label_api_keys)
+    http_metrics = HttpMetrics()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -186,7 +190,16 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
             ),
             velocity=store if isinstance(store, VelocityStore) else None,
             idempotency=app.state.idempotency,
+            auth=auth,
+            http=http_metrics,
         )
+        if auth.open_scopes and settings.environment in ("staging", "production"):
+            log.warning(
+                "API-key authentication is OFF for scope(s) %s in %s: set FRE_API_KEYS "
+                "(and FRE_LABEL_API_KEYS) or enforce authentication at the gateway",
+                ",".join(auth.open_scopes),
+                settings.environment,
+            )
         log.info(
             "Engine ready: mode=%s version=%s env=%s",
             app.state.engine.mode,
@@ -205,6 +218,9 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
     # Added before the request-id middleware so it sits *inside* it: 413/400 responses
     # from the size limit still carry an x-request-id.
     app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=settings.max_body_bytes)
+    # Outside the size limit (an unauthenticated client gets 401 before any body handling)
+    # and inside the request-id middleware (the 401 still carries an x-request-id).
+    app.add_middleware(ApiKeyMiddleware, auth=auth)
 
     @app.middleware("http")
     async def request_id(request: Request, call_next):
@@ -212,6 +228,10 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
         response: Response = await call_next(request)
         response.headers["x-request-id"] = rid
         return response
+
+    # Added last, so it is the outermost middleware: it sees the final status of every
+    # response, including 401 (auth), 413/400 (body limit) and 422 (validation).
+    app.add_middleware(HttpMetricsMiddleware, metrics=http_metrics)
 
     @app.get("/health", tags=["ops"])
     def health() -> dict[str, str]:
@@ -242,8 +262,13 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
         }
         if checks:
             body["dependencies"] = checks
+        if eng.model_sha256 is not None:
+            body["model_sha256"] = eng.model_sha256
+            body["model_pinned"] = settings.model_sha256 is not None
         if eng.shadow_model_version is not None:
             body["shadow_model_version"] = eng.shadow_model_version
+        if eng.shadow_model_sha256 is not None:
+            body["shadow_model_sha256"] = eng.shadow_model_sha256
         if not healthy:
             return JSONResponse(status_code=503, content=body)
         return body

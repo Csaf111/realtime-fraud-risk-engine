@@ -81,6 +81,25 @@ Interactive docs live at `/docs` (Swagger) and `/redoc`.
 
 Every response carries an `x-request-id` header. The API echoes yours or generates one.
 
+**API-key authentication (optional).** Set `FRE_API_KEYS` (comma-separated, so keys can be
+rotated with an overlap) and every `/v1/*` path requires `Authorization: Bearer <key>` or
+`x-api-key: <key>`; unknown `/v1` paths are denied too. `POST /v1/labels` has its own scope:
+set `FRE_LABEL_API_KEYS` so a payment client that can score cannot also post fraud labels
+(which would poison the `fre_label_*` metrics and the retraining feedback log); unset, it
+falls back to `FRE_API_KEYS`. The check runs in an ASGI middleware **before** the body is
+read, so an unauthenticated caller gets `401` + `WWW-Authenticate` without costing any
+parsing or seeing a `422` schema error. Keys must be 16-256 printable ASCII characters, are
+held only as SHA-256 digests, compared in constant time, and never logged or exported
+(failures: `fre_auth_failures_total{scope, reason}`). `/health`, `/ready`, `/metrics` and
+the docs stay open for probes and scrapers. With no keys set the API is open, as before, and
+a `staging` / `production` replica logs a warning for every open scope.
+
+```bash
+export FRE_API_KEYS="$(openssl rand -hex 24)"
+curl -s -X POST localhost:8000/v1/score -H "x-api-key: $FRE_API_KEYS" \
+  -H 'content-type: application/json' -d @scripts/sample_benign.json
+```
+
 `/health` is liveness only (the process is up). `/ready` is the probe to route traffic on:
 when `FRE_VELOCITY_BACKEND=redis` or `FRE_IDEMPOTENCY_BACKEND=redis`, it pings each Redis
 backend on every call, reports `"dependencies": {"velocity_store": "ok", ...}`, and answers
@@ -138,6 +157,8 @@ on the claim token, so a stale claimant never overwrites a newer one
 | `fre_shadow_decisions_total{decision}` | counter | Decisions the shadow model *would* have made |
 | `fre_shadow_disagreements_total{primary,shadow}` | counter | Live vs shadow decision mismatches |
 | `fre_shadow_abs_score_delta_sum`, `fre_shadow_latency_ms_sum` | counter | Score gap and extra latency, for averages |
+| `fre_http_responses_total{route,status}` | counter | Every HTTP response by route template and status code, including `401` / `413` / `422` rejected before a handler runs; unknown paths share `route="unmatched"` |
+| `fre_http_request_duration_ms{route}` | histogram (1 … 1000 ms) | End-to-end request duration per route template (middleware + parsing + scoring), vs `fre_scoring_latency_ms` which times the engine only |
 | `fre_labels_received_total{status}` | counter | Delayed labels by join result: `matched`, `unknown`, `duplicate` |
 | `fre_labelled_outcomes_total{decision,label}` | counter | Served decisions joined to their label (`fraud` / `legit`) |
 | `fre_label_precision{level}`, `fre_label_recall{level}` | gauge | Rolling precision / recall over the last `FRE_LABEL_WINDOW` labelled outcomes; `level="alert"` (REVIEW or BLOCK) and `level="block"` |
@@ -148,6 +169,24 @@ Per-rule hit rate in PromQL:
 A jump in one rule's hit rate, or a shift in the score histogram, is the earliest signal of
 upstream data changes or a new attack pattern. Labels carry only rule codes, never account
 names or amounts.
+
+Server error ratio and rejection mix in PromQL (`fre_requests_total` is counted inside
+the handlers, so it misses every request rejected before one runs; the `fre_http_*` series
+see them all):
+
+```yaml
+- alert: FraudApiServerErrors
+  expr: |
+    sum(rate(fre_http_responses_total{route=~"/v1/.*",status=~"5.."}[5m]))
+      / sum(rate(fre_http_responses_total{route=~"/v1/.*"}[5m])) > 0.01
+  for: 10m
+  labels: {severity: page}
+  annotations:
+    summary: "More than 1% of scoring API responses are 5xx"
+```
+
+`sum by (status) (rate(fre_http_responses_total{route="/v1/score"}[15m]))` shows whether
+rejections are auth (`401`), oversize (`413`), schema (`422`) or idempotency conflicts (`409`).
 
 Shadow disagreement rate in PromQL:
 `sum(rate(fre_shadow_disagreements_total[1h])) / rate(fre_shadow_scored_total[1h])`.
@@ -426,6 +465,25 @@ you need a strict order.
 recall) on a future, gapped test window. It also writes `models/baseline.metrics.json`
 with the split boundaries and the leakage report.
 
+### Pinning the model artifact (SHA-256)
+
+Training prints the artifact's digest (`Pin it: FRE_MODEL_SHA256=…`; `train --feedback`
+prints `FRE_SHADOW_MODEL_SHA256=…`). Deploy it next to the path:
+
+```bash
+FRE_MODEL_PATH=models/baseline.json \
+FRE_MODEL_SHA256=$(sha256sum models/baseline.json | cut -d' ' -f1) make run
+```
+
+The engine hashes the exact bytes it is about to parse (read once, so there is no
+check-then-reopen race) and refuses to start with `ArtifactIntegrityError` on a mismatch,
+so a swapped, truncated or stale file on a volume never scores traffic. A failed start
+keeps the replica out of rotation (readiness never goes green). `/ready` reports
+`model_sha256` (always, when a file was loaded) and `model_pinned`, plus
+`shadow_model_sha256` for a shadow candidate, so you can confirm every replica serves
+the same bytes. Digests are case-insensitive and may carry a `sha256:` prefix. Setting a
+pin without its path is a configuration error.
+
 ### Thresholds from an alert budget
 
 Ops teams size queues in capacity, not probabilities. Pass the share of traffic you can
@@ -563,7 +621,8 @@ docker compose up --build                  # same, via compose
 The image is multi-stage and runs as a non-root user. It contains only the serving
 dependencies (FastAPI, Uvicorn, Pydantic; no pandas or scikit-learn) and has a built-in
 `HEALTHCHECK`. To serve a model, mount `models/` and set
-`FRE_MODEL_PATH=/app/models/baseline.json`.
+`FRE_MODEL_PATH=/app/models/baseline.json` (and pin it with `FRE_MODEL_SHA256`, see
+[Pinning the model artifact](#pinning-the-model-artifact-sha-256)).
 
 ## CI/CD and branches
 
@@ -604,7 +663,9 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_FEATURE_REFERENCE_PATH` | unset | Training per-feature reference; enables `fre_feature_psi` |
 | `FRE_DRIFT_WINDOW` | `5000` | Live scores / feature vectors in the rolling PSI windows |
 | `FRE_DRIFT_MIN_SAMPLES` | `500` | Observations needed before PSI is reported |
+| `FRE_MODEL_SHA256` | unset | Pinned SHA-256 of the `FRE_MODEL_PATH` file; startup fails on a mismatch. Requires `FRE_MODEL_PATH` |
 | `FRE_SHADOW_MODEL_PATH` | unset | Candidate model scored in shadow mode: same features, never affects the response; compared via `fre_shadow_*` metrics |
+| `FRE_SHADOW_MODEL_SHA256` | unset | Pinned SHA-256 of the `FRE_SHADOW_MODEL_PATH` file; startup fails on a mismatch |
 | `FRE_LABEL_PENDING_CAPACITY` | `100000` | Served decisions kept awaiting a delayed label (`0` disables `/v1/labels`) |
 | `FRE_LABEL_WINDOW` | `5000` | Labelled outcomes in the rolling precision/recall window |
 | `FRE_FEEDBACK_LOG_PATH` | unset | JSONL file of served features joined to delayed labels, for retraining |
@@ -612,6 +673,8 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_IDEMPOTENCY_BACKEND` | `memory` | `memory` (per replica) or `redis` (shared across replicas via `FRE_REDIS_URL`; needs the `redis` extra) |
 | `FRE_IDEMPOTENCY_TTL_SECONDS` | `86400` | How long the `redis` backend keeps a completed result for replay |
 | `FRE_IDEMPOTENCY_KEY_PREFIX` | `fre:idempotency` | Namespace for idempotency keys in Redis (must differ from `FRE_REDIS_KEY_PREFIX`) |
+| `FRE_API_KEYS` | unset | Comma-separated API keys required on `/v1/*` (Bearer or `x-api-key`; 16-256 chars). Unset leaves scoring open |
+| `FRE_LABEL_API_KEYS` | unset | Separate keys for `POST /v1/labels`; unset falls back to `FRE_API_KEYS` |
 | `PORT` | `8000` | Container listen port |
 
 ## Project layout
@@ -620,6 +683,7 @@ are in [docs/cicd.md](docs/cicd.md).
 .
 ├── src/fraud_engine/
 │   ├── api.py             FastAPI app (create_app factory)
+│   ├── auth.py            Optional API-key auth middleware (score / labels scopes)
 │   ├── scoring.py         RiskEngine: features → rules → model → decision
 │   ├── features.py        Shared online/offline feature code
 │   ├── state.py           Point-in-time VelocityStore + backend factory
@@ -671,6 +735,9 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Atomic velocity read-then-write (`snapshot_and_record`): concurrent bursts on one account can't share a stale snapshot (in-memory lock; Redis `WATCH`/`MULTI` with bounded retries)
 - [x] Shared idempotency across replicas: Redis `SET NX` claims with a lease, compare-and-set completion, TTL retention (`FRE_IDEMPOTENCY_BACKEND=redis`, `fre_idempotency_lease_lost_total`)
 - [x] Dependency-aware readiness: `/ready` pings the Redis velocity / idempotency backends and returns `503 not_ready` while one is unreachable (no secrets in the probe body)
+- [x] Optional API-key authentication before body parsing, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
+- [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
+- [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
 
 ## Acknowledgements
 
