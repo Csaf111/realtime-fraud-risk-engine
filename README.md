@@ -157,6 +157,8 @@ on the claim token, so a stale claimant never overwrites a newer one
 | `fre_shadow_decisions_total{decision}` | counter | Decisions the shadow model *would* have made |
 | `fre_shadow_disagreements_total{primary,shadow}` | counter | Live vs shadow decision mismatches |
 | `fre_shadow_abs_score_delta_sum`, `fre_shadow_latency_ms_sum` | counter | Score gap and extra latency, for averages |
+| `fre_http_responses_total{route,status}` | counter | Every HTTP response by route template and status code, including `401` / `413` / `422` rejected before a handler runs; unknown paths share `route="unmatched"` |
+| `fre_http_request_duration_ms{route}` | histogram (1 … 1000 ms) | End-to-end request duration per route template (middleware + parsing + scoring), vs `fre_scoring_latency_ms` which times the engine only |
 | `fre_labels_received_total{status}` | counter | Delayed labels by join result: `matched`, `unknown`, `duplicate` |
 | `fre_labelled_outcomes_total{decision,label}` | counter | Served decisions joined to their label (`fraud` / `legit`) |
 | `fre_label_precision{level}`, `fre_label_recall{level}` | gauge | Rolling precision / recall over the last `FRE_LABEL_WINDOW` labelled outcomes; `level="alert"` (REVIEW or BLOCK) and `level="block"` |
@@ -167,6 +169,24 @@ Per-rule hit rate in PromQL:
 A jump in one rule's hit rate, or a shift in the score histogram, is the earliest signal of
 upstream data changes or a new attack pattern. Labels carry only rule codes, never account
 names or amounts.
+
+Server error ratio and rejection mix in PromQL (`fre_requests_total` is counted inside
+the handlers, so it misses every request rejected before one runs; the `fre_http_*` series
+see them all):
+
+```yaml
+- alert: FraudApiServerErrors
+  expr: |
+    sum(rate(fre_http_responses_total{route=~"/v1/.*",status=~"5.."}[5m]))
+      / sum(rate(fre_http_responses_total{route=~"/v1/.*"}[5m])) > 0.01
+  for: 10m
+  labels: {severity: page}
+  annotations:
+    summary: "More than 1% of scoring API responses are 5xx"
+```
+
+`sum by (status) (rate(fre_http_responses_total{route="/v1/score"}[15m]))` shows whether
+rejections are auth (`401`), oversize (`413`), schema (`422`) or idempotency conflicts (`409`).
 
 Shadow disagreement rate in PromQL:
 `sum(rate(fre_shadow_disagreements_total[1h])) / rate(fre_shadow_scored_total[1h])`.
@@ -717,6 +737,7 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Dependency-aware readiness: `/ready` pings the Redis velocity / idempotency backends and returns `503 not_ready` while one is unreachable (no secrets in the probe body)
 - [x] Optional API-key authentication before body parsing, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
+- [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
 
 ## Acknowledgements
 
