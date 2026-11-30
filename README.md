@@ -17,9 +17,13 @@ The scoring has two layers:
    baseline (its per-feature contributions are exact, so the explanation *is* the model) or
    gradient-boosted trees with exact TreeSHAP explanations. Both are served in pure Python.
 
-The offline pipeline is built to be **leakage-safe**: it uses the same feature code as the
-API, point-in-time velocity features, a time-based split with a gap, and checks that stop
-training if anything leaks. See [docs/leakage-safe-preprocessing.md](docs/leakage-safe-preprocessing.md).
+The offline pipeline shares feature code with the API, uses prior-event velocity and a
+time-based split with a gap. These controls address temporal and label leakage, but do
+not establish that all inputs are available before authorisation. The current v1 model
+and rules consume post-transaction balances (`newbalanceOrig`, `newbalanceDest`). Treat
+v1 as a retrospective scoring demonstration, not a live pre-authorisation decision engine.
+See [the decision-time contract](docs/decision-time-contract.md) and
+[preprocessing controls](docs/leakage-safe-preprocessing.md).
 
 > **Status:** starter project / baseline. PaySim is synthetic and has known artefacts, so
 > treat offline metrics accordingly (details in the dataset doc).
