@@ -19,6 +19,7 @@ from .config import Settings
 from .drift import DriftMonitor, ScoreReference
 from .feature_drift import FeatureDriftMonitor, FeatureReference
 from .feedback import FeedbackLog
+from .http_metrics import HttpMetrics, HttpMetricsMiddleware
 from .idempotency import (
     IdempotencyBackend,
     IdempotencyConflictError,
@@ -167,6 +168,7 @@ def _feature_drift_monitor(settings: Settings) -> FeatureDriftMonitor | None:
 def create_app(settings: Settings | None = None, engine: RiskEngine | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     auth = ApiKeyAuth(settings.api_keys, settings.label_api_keys)
+    http_metrics = HttpMetrics()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -189,6 +191,7 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
             velocity=store if isinstance(store, VelocityStore) else None,
             idempotency=app.state.idempotency,
             auth=auth,
+            http=http_metrics,
         )
         if auth.open_scopes and settings.environment in ("staging", "production"):
             log.warning(
@@ -225,6 +228,10 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
         response: Response = await call_next(request)
         response.headers["x-request-id"] = rid
         return response
+
+    # Added last, so it is the outermost middleware: it sees the final status of every
+    # response, including 401 (auth), 413/400 (body limit) and 422 (validation).
+    app.add_middleware(HttpMetricsMiddleware, metrics=http_metrics)
 
     @app.get("/health", tags=["ops"])
     def health() -> dict[str, str]:
