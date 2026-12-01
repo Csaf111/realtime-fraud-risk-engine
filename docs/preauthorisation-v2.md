@@ -18,8 +18,23 @@ Response follows the existing `RiskResult` contract, with
 `model_version=preauth-rules-v2.0`, `model_score=null` and P-prefixed
 reason codes. The score is a **heuristic priority score, not a calibrated
 probability**. Rules use only the request and the velocity snapshot taken
-before recording the transaction. The existing in-memory/Redis store is
-shared with v1, so concurrent ordering and idempotency limitations remain.
+before recording the transaction; snapshot and record happen atomically
+(`snapshot_and_record`, as on v1). The in-memory/Redis velocity store is shared
+with v1. v2 has no idempotent replay yet, so a retried v2 request records its
+velocity twice.
+
+The scorer lives in `src/fraud_engine/preauth_rules.py` (tests:
+`tests/test_preauth_rules.py`). It is separate from `src/fraud_engine/preauth.py`,
+the pre-authorisation *feature contract* for a future v2 model (see
+`docs/adr-001-preauthorisation-contract.md`).
+
+## Authentication and metrics
+
+- With `FRE_API_KEYS` set, every `/v2/*` path needs a scoring key, exactly like
+  `/v1/*` (deny by default; label-only keys are rejected).
+- v2 results are kept out of the v1 decision, score-histogram, drift and label
+  metrics, because v2 has its own rulebook. Traffic and latency are exported as
+  `fre_requests_total{endpoint="score_v2"}` and `fre_http_*{route="/v2/score"}`.
 
 ## Engineering trade-offs and next gates
 
@@ -32,7 +47,8 @@ shared with v1, so concurrent ordering and idempotency limitations remain.
 - No ML artifact is loaded into v2. Train a **new** model using only v2
   pre-authorisation features and chronological, gapped evaluation before
   adding model inference.
-- Add authenticated callers, transaction idempotency, atomic velocity
-  ordering and measured latency before any payment-authorisation pilot.
+- Add transaction idempotency and measured latency before any
+  payment-authorisation pilot (authentication and atomic velocity ordering are in
+  place).
 - PaySim is synthetic; its fraud labels and balance artifacts limit
   generalisation. Do not report synthetic metrics as live fraud performance.

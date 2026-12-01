@@ -1,4 +1,5 @@
 """Regression tests for chronological pre-authorisation replay."""
+
 import csv
 
 import pytest
@@ -18,14 +19,29 @@ def dataset(tmp_path, rows):
 
 
 def row(step, label, **changes):
-    result = dict(step=step, type="TRANSFER", amount=100, nameOrig="C1",
-                  oldbalanceOrg=1000, nameDest="C2", isFraud=label)
+    result = dict(
+        step=step,
+        type="TRANSFER",
+        amount=100,
+        nameOrig="C1",
+        oldbalanceOrg=1000,
+        nameDest="C2",
+        isFraud=label,
+    )
     result.update(changes)
     return result
 
 
 def test_replay_counts_alerts_and_preserves_stable_ties(tmp_path):
-    path = dataset(tmp_path, [row(1, 1, nameOrig="A1", nameDest="B1"), row(2, 0, nameOrig="A2", nameDest="B2"), row(3, 1, nameOrig="A3", nameDest="B3"), row(4, 0, nameOrig="A4", nameDest="B4")])
+    path = dataset(
+        tmp_path,
+        [
+            row(1, 1, nameOrig="A1", nameDest="B1"),
+            row(2, 0, nameOrig="A2", nameDest="B2"),
+            row(3, 1, nameOrig="A3", nameDest="B3"),
+            row(4, 0, nameOrig="A4", nameDest="B4"),
+        ],
+    )
     result = replay(path, budgets=(0.25, 0.5))
     assert result["records"] == 4
     assert result["fraud_records"] == 2
@@ -94,7 +110,9 @@ def test_labels_do_not_change_exported_scores(tmp_path):
     source = dataset(tmp_path, [row(1, 1), row(2, 0)])
     second = tmp_path / "second.csv"
     export_scores(source, second)
+
     def scores(path):
         with path.open(newline="", encoding="utf-8") as stream:
             return [r["score"] for r in csv.DictReader(stream)]
+
     assert scores(first) == scores(second)

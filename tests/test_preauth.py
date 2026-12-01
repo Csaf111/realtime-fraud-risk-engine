@@ -1,72 +1,64 @@
-"""Pre-authorisation contract and scoring regression tests."""
+"""Regression tests for the independent pre-authorisation feature contract."""
+
+import math
+
 import pytest
-from pydantic import ValidationError
 
-from fraud_engine.preauth import PreAuthTransaction, score_preauth
-from fraud_engine.schemas import Decision
-from fraud_engine.state import VelocitySnapshot
+from fraud_engine.preauth import PREAUTH_FEATURE_NAMES, compute_preauth_features
 
 
-def transaction(**overrides):
-    data = dict(
-        transaction_id="txn-1", step=10, type="TRANSFER", amount=100,
-        nameOrig="C1", oldbalanceOrg=1000, nameDest="C2",
-    )
-    data.update(overrides)
-    return PreAuthTransaction(**data)
+@pytest.fixture
+def txn():
+    return {
+        "step": 25,
+        "type": "TRANSFER",
+        "amount": 200.0,
+        "available_balance": 500.0,
+        "nameDest": "C123",
+    }
 
 
-@pytest.mark.parametrize("field,value", [
-    ("newbalanceOrig", 0), ("newbalanceDest", 0),
-    ("oldbalanceDest", 0), ("isFraud", 1), ("isFlaggedFraud", 0),
-])
-def test_rejects_post_event_and_label_fields(field, value):
-    with pytest.raises(ValidationError):
-        transaction(**{field: value})
+def test_order_and_finite_features(txn):
+    features = compute_preauth_features(txn)
+    assert tuple(features) == PREAUTH_FEATURE_NAMES
+    assert all(math.isfinite(value) for value in features.values())
 
 
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
-def test_rejects_nonfinite_amount(value):
-    with pytest.raises(ValidationError):
-        transaction(amount=value)
+def test_post_event_fields_cannot_affect_features(txn):
+    baseline = compute_preauth_features(txn)
+    modified = {
+        **txn,
+        "newbalanceOrig": 0,
+        "newbalanceDest": 999999,
+        "isFraud": 1,
+        "isFlaggedFraud": 1,
+    }
+    assert compute_preauth_features(modified) == baseline
 
 
-def test_rule_scoring_is_deterministic_and_explainable():
-    txn = transaction(amount=1000, oldbalanceOrg=1000)
-    snapshot = VelocitySnapshot()
-    a = score_preauth(txn, snapshot)
-    b = score_preauth(txn, snapshot)
-    assert a.risk_score == b.risk_score
-    assert a.decision == Decision.REVIEW
-    assert [h.code for h in a.rule_hits] == ["P001", "P004"]
-    assert a.model_score is None
-    assert a.model_version == "preauth-rules-v2.0"
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("amount", float("nan")),
+        ("amount", float("inf")),
+        ("available_balance", float("-inf")),
+        ("available_balance", -1.0),
+        ("amount", -1.0),
+    ],
+)
+def test_invalid_money_rejected(txn, field, value):
+    txn[field] = value
+    with pytest.raises(ValueError):
+        compute_preauth_features(txn)
 
 
-def test_prior_velocity_only():
-    base = score_preauth(transaction(), VelocitySnapshot())
-    frequent = score_preauth(transaction(), VelocitySnapshot(orig_txn_count=4))
-    assert frequent.risk_score > base.risk_score
-    assert "P005" in [h.code for h in frequent.rule_hits]
+def test_missing_available_balance_rejected(txn):
+    del txn["available_balance"]
+    with pytest.raises(ValueError, match="available_balance"):
+        compute_preauth_features(txn)
 
 
-def test_overspend_blocks_at_default_threshold_with_other_signals():
-    txn = transaction(amount=250000, oldbalanceOrg=100)
-    result = score_preauth(txn, VelocitySnapshot(orig_txn_count=3))
-    assert result.decision == Decision.BLOCK
-    assert result.risk_score == 0.9
-
-def test_v2_api_rejects_post_event_fields_and_scores_valid_payload():
-    from fastapi.testclient import TestClient
-    from fraud_engine.api import create_app
-
-    with TestClient(create_app()) as client:
-        payload = transaction().model_dump(mode="json")
-        response = client.post("/v2/score", json=payload)
-        assert response.status_code == 200
-        assert response.json()["model_version"] == "preauth-rules-v2.0"
-        assert response.json()["model_score"] is None
-
-        payload["newbalanceOrig"] = 0
-        rejected = client.post("/v2/score", json=payload)
-        assert rejected.status_code == 422
+def test_invalid_step_rejected(txn):
+    txn["step"] = -1
+    with pytest.raises(ValueError):
+        compute_preauth_features(txn)

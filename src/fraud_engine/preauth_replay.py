@@ -3,16 +3,17 @@
 No future balances or fraud labels enter scoring. Labels are read only after
 scoring for offline evaluation. Input must be ordered by nondecreasing step.
 """
+
 from __future__ import annotations
 
 import argparse
 import csv
 import json
-from pathlib import Path
 from collections.abc import Iterator
 from math import ceil
+from pathlib import Path
 
-from .preauth import PreAuthTransaction, score_preauth
+from .preauth_rules import PreAuthTransaction, score_preauth
 from .state import VelocityStore
 
 REQUIRED = {"step", "type", "amount", "nameOrig", "oldbalanceOrg", "nameDest", "isFraud"}
@@ -25,7 +26,9 @@ def iter_scores(path: Path, *, window_steps: int = 24) -> Iterator[tuple[int, fl
     with path.open(newline="", encoding="utf-8") as stream:
         reader = csv.DictReader(stream)
         if not reader.fieldnames or not REQUIRED.issubset(reader.fieldnames):
-            raise ValueError(f"missing PaySim columns: {sorted(REQUIRED - set(reader.fieldnames or []))}")
+            raise ValueError(
+                f"missing PaySim columns: {sorted(REQUIRED - set(reader.fieldnames or []))}"
+            )
         for index, row in enumerate(reader):
             step = int(row["step"])
             if step < last_step:
@@ -34,10 +37,16 @@ def iter_scores(path: Path, *, window_steps: int = 24) -> Iterator[tuple[int, fl
             label = int(row["isFraud"])
             if label not in (0, 1):
                 raise ValueError(f"invalid fraud label at data row {index + 1}")
-            txn = PreAuthTransaction(
-                step=step, type=row["type"], amount=float(row["amount"]),
-                nameOrig=row["nameOrig"], oldbalanceOrg=float(row["oldbalanceOrg"]),
-                nameDest=row["nameDest"],
+            # model_validate: pydantic parses ``type`` into TxnType exactly as the API does.
+            txn = PreAuthTransaction.model_validate(
+                {
+                    "step": step,
+                    "type": row["type"],
+                    "amount": float(row["amount"]),
+                    "nameOrig": row["nameOrig"],
+                    "oldbalanceOrg": float(row["oldbalanceOrg"]),
+                    "nameDest": row["nameDest"],
+                }
             )
             snapshot = store.snapshot(txn.nameOrig, txn.nameDest, txn.step)
             score = score_preauth(txn, snapshot).risk_score
@@ -45,12 +54,15 @@ def iter_scores(path: Path, *, window_steps: int = 24) -> Iterator[tuple[int, fl
             yield step, score, label
 
 
-def replay(path: Path, *, window_steps: int = 24, budgets: tuple[float, ...] = (0.001, 0.005, 0.01)) -> dict:
+def replay(
+    path: Path, *, window_steps: int = 24, budgets: tuple[float, ...] = (0.001, 0.005, 0.01)
+) -> dict:
     if not budgets or any(not 0 < b <= 1 for b in budgets):
         raise ValueError("budgets must be in (0, 1]")
-    ranked = [(score, index, label) for index, (_, score, label) in enumerate(
-        iter_scores(path, window_steps=window_steps)
-    )]
+    ranked = [
+        (score, index, label)
+        for index, (_, score, label) in enumerate(iter_scores(path, window_steps=window_steps))
+    ]
     if not ranked:
         raise ValueError("empty dataset")
     ranked.sort(key=lambda x: (-x[0], x[1]))
@@ -61,13 +73,16 @@ def replay(path: Path, *, window_steps: int = 24, budgets: tuple[float, ...] = (
         capacity = ceil(len(ranked) * budget)
         caught = sum(label for _, _, label in ranked[:capacity])
         results[str(budget)] = {
-            "alerts": capacity, "true_positives": caught,
+            "alerts": capacity,
+            "true_positives": caught,
             "precision": caught / capacity,
             "recall": caught / positives if positives else 0.0,
         }
     return {
-        "records": len(ranked), "fraud_records": positives,
-        "scorer": "preauth-rules-v2.0", "window_steps": window_steps,
+        "records": len(ranked),
+        "fraud_records": positives,
+        "scorer": "preauth-rules-v2.0",
+        "window_steps": window_steps,
         "alert_budgets": results,
     }
 
