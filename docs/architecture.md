@@ -7,7 +7,7 @@ flowchart LR
     client["Payment / wallet service"] -- "POST /v1/score<br/>(transaction JSON)" --> api
     subgraph engine["realtime-fraud-risk-engine (container)"]
         api["FastAPI app"] --> core["RiskEngine"]
-        core --> state[("VelocityStore<br/>in-memory")]
+        core --> state[("VelocityStore<br/>in-memory or Redis")]
         core --> rules["Rulebook R001–R008"]
         core --> model["Logistic baseline<br/>(optional JSON artifact)"]
     end
@@ -29,10 +29,16 @@ sequenceDiagram
     participant M as Model (optional)
 
     C->>A: POST /v1/score {transaction}
+    opt FRE_API_KEYS set
+        A-->>C: 401 if the API key is missing / invalid (before the body is read)
+    end
     A->>A: Pydantic validation (rejects isFraud / unknown fields → 422)
+    opt transaction_id seen before (IdempotencyCache)
+        A-->>C: 200 original result (x-idempotent-replay), or 409 if the payload differs
+    end
     A->>E: score(txn)
-    E->>S: snapshot(nameOrig, nameDest, step)
-    Note right of S: Only events BEFORE this one
+    E->>S: snapshot_and_record(nameOrig, nameDest, step, amount)
+    Note right of S: Atomic: snapshot of events BEFORE this one,<br/>then record it
     S-->>E: VelocitySnapshot
     E->>E: compute_features(txn, snapshot)
     E->>R: evaluate_rules(txn, snapshot)
@@ -61,10 +67,17 @@ flowchart TD
     checks -- violation --> fail["LeakageError ✗"]
     checks -- ok --> scale["fit_standardiser(train only)"]
     scale --> fit["LogisticRegression<br/>class_weight=balanced"]
+    checks -- "ok, --model gbt" --> gbt["GradientBoostingClassifier<br/>balanced sample weights"]
+    gbt --> parity{"export parity<br/>vs sklearn log-odds"}
+    parity -- ok --> eval
     fit --> eval["Evaluate on test<br/>model vs rules-only"]
-    eval --> art[("models/baseline.json<br/>+ metrics.json")]
-    art -. "FRE_MODEL_PATH" .-> serve["API / container"]
+    eval --> art[("models/baseline.json<br/>+ metrics.json<br/>+ score_reference.json")]
+    art -. "FRE_MODEL_PATH<br/>+ FRE_MODEL_SHA256 pin" .-> serve["API / container"]
 ```
+
+The serving side verifies the artifact's SHA-256 against `FRE_MODEL_SHA256` (and
+`FRE_SHADOW_MODEL_SHA256`) on the bytes it parses, and refuses to start on a mismatch.
+`/ready` exposes the loaded digests so a rollout can be checked replica by replica.
 
 ## 4. Scoring and explainability
 
@@ -72,9 +85,9 @@ flowchart TD
 flowchart LR
     txn["Transaction"] --> F["17 features"]
     txn --> RB["Rules<br/>points → rules_score ∈ [0,1]"]
-    F --> LR["Logistic regression<br/>contribution_i = coef_i · z_i"]
+    F --> LR["Logistic regression<br/>contribution_i = coef_i · z_i<br/>or GBT + TreeSHAP"]
     LR --> P["p(fraud)"]
-    RB --> B(("Blend<br/>w = FRE_MODEL_WEIGHT"))
+    RB --> B(("Blend<br/>w = FRE_MODEL_WEIGHT<br/>floor = FRE_RULES_FLOOR · rules"))
     P --> B
     B --> D{"Thresholds"}
     D -- "< review" --> AP["APPROVE"]
@@ -84,9 +97,35 @@ flowchart LR
     LR --> X
 ```
 
-The model is linear in standardised features. Each feature's log-odds contribution is exact,
-not a SHAP-style approximation. Rule hits carry stable codes that analysts can look up via
+The logistic model is linear in standardised features, so each feature's log-odds
+contribution is exact, not a SHAP-style approximation. The optional gradient-boosted tree
+model (`fraud_engine/trees.py`) explains with exact path-dependent TreeSHAP, computed in pure
+Python: contributions still sum to the log-odds, minus the training-window expectation.
+Both models consume the same `compute_features` output, so the leakage guarantees and
+online/offline parity are identical. Rule hits carry stable codes that analysts can look up via
 `GET /v1/rules`.
+
+### Shadow models
+
+Setting `FRE_SHADOW_MODEL_PATH` loads a second (candidate) artifact that is scored on every
+live request **after** the primary result is built. It reuses the exact feature vector and
+rules score the primary path computed from the pre-event velocity snapshot, so it cannot see
+the current event or anything later, and the event is still recorded in the velocity store
+exactly once. Its score uses the same `blend_risk` and thresholds as the primary path.
+
+The shadow verdict never appears in the response and never changes the decision. It only
+feeds aggregate `fre_shadow_*` metrics (decision counts, a live-vs-shadow disagreement
+matrix, mean absolute score delta, extra latency). Exceptions or non-finite outputs from the
+candidate are logged and counted in `fre_shadow_errors_total`; the request still succeeds.
+A malformed shadow artifact fails startup, so a bad rollout is caught by readiness rather
+than silently running without the comparison. The streaming consumer scores without a
+shadow comparison for now.
+
+Shadow metrics measure disagreement, not correctness. Once delayed labels arrive,
+`python -m fraud_engine.promote` replays the feedback log's unseen tail (after every
+model's training window + embargo) through the live and candidate artifacts and exits 0
+only if the candidate's PR-AUC and recall are within the configured tolerance of live.
+Promotion itself (swapping `FRE_MODEL_PATH`) stays a manual, reviewed step.
 
 ## 5. CI/CD and branch promotion
 
@@ -105,9 +144,10 @@ flowchart LR
 
 | Concern | Today (starter) | Next step |
 |---|---|---|
-| Velocity state | In-process dict of deques, one worker per container | Redis sorted sets keyed by account (`ZADD`/`ZRANGEBYSCORE`), same interface |
-| Model | JSON coefficients, pure-Python inference (~µs) | Gradient-boosted trees + SHAP. Keep the rules as a floor |
-| Throughput | Single uvicorn worker | Horizontal replicas behind a load balancer, once state is shared |
-| Ingestion | Synchronous HTTP | Kafka consumer that scores events and emits decisions |
-| Feedback | None | Label ingestion (chargebacks) → delayed-label retraining → shadow deployment |
-| Monitoring | Counters + latency histogram | Score-distribution drift, alert rate, per-rule hit rate |
+| Velocity state | In-process deques by default (idle account keys evicted once every event has left the window, so memory tracks active accounts, not all accounts ever seen; parity-tested against a non-evicting store); `FRE_VELOCITY_BACKEND=redis` shares Redis sorted sets keyed by account (same interface, parity-tested) | Snapshot+record is atomic (lock / `WATCH`-`MULTI`); per-account partitioning still needed for a defined order *within* a step |
+| Model | JSON coefficients, pure-Python inference (~µs) | Gradient-boosted trees + TreeSHAP (`--model gbt`); rules as a hard floor via `FRE_RULES_FLOOR` |
+| Retries | Idempotent per `transaction_id`: bounded in-memory replay cache per replica (`FRE_IDEMPOTENCY_CAPACITY`), or shared across replicas with `FRE_IDEMPOTENCY_BACKEND=redis` (`SET NX` lease claims, compare-and-set completion, TTL retention), so a retry landing on any replica replays instead of re-recording velocity | Idempotency for the Kafka consumer path (today sinks must dedupe on `transaction_id`) |
+| Throughput | Single uvicorn worker; `/ready` returns `503` while a configured Redis backend is unreachable, so a load balancer drains that replica | Horizontal replicas behind a load balancer with the Redis velocity backend |
+| Ingestion | Synchronous HTTP; `fraud_engine.stream` consumes a Kafka topic and produces results/dead letters back to topics (at-least-once), with consumer-group rebalance hooks and textfile metrics | Per-partition watermarks; consumer lag in the metrics file |
+| Feedback | `POST /v1/labels` joins labels to served decisions; optional JSONL feedback log of served features + labels; `train --feedback` retrains a candidate for shadow deployment; `fraud_engine.promote` gates candidate vs live on the unseen labelled tail | Scheduled retrain + gate in CI |
+| Monitoring | Counters, latency and score histograms, per-rule hits, rolling score PSI and per-feature PSI vs training references | Delayed-label precision/recall |

@@ -24,7 +24,7 @@ import pandas as pd
 
 from .features import FEATURE_NAMES, compute_features
 from .rules import RuleContext, evaluate_rules
-from .state import VelocityStore
+from .state import VelocityStore, snapshot_and_record
 
 PAYSIM_COLUMNS: tuple[str, ...] = (
     "step",
@@ -83,10 +83,18 @@ def validate_schema(df: pd.DataFrame) -> None:
     if bad_types:
         raise ValueError(f"Unknown transaction types: {sorted(bad_types)}")
     money = ["amount", "oldbalanceOrg", "newbalanceOrig", "oldbalanceDest", "newbalanceDest"]
+    if not np.isfinite(df[money].to_numpy(dtype=float)).all():
+        raise ValueError("Non-finite monetary values found")
     if (df[money] < 0).any().any():
         raise ValueError("Negative monetary values found")
+    if df["step"].isna().any() or (df["step"] < 0).any():
+        raise ValueError("Invalid transaction step found")
     if df[LABEL].isna().any():
         raise ValueError("Missing labels found")
+    if not df[LABEL].isin([0, 1]).all():
+        raise ValueError("Fraud labels must be binary")
+    if df["nameOrig"].isna().any() or df["nameDest"].isna().any():
+        raise ValueError("Missing account identifiers found")
 
 
 def load_paysim(path: str | Path, nrows: int | None = None) -> pd.DataFrame:
@@ -124,11 +132,13 @@ def build_feature_frame(df: pd.DataFrame, window_steps: int = 24) -> pd.DataFram
     for rec in df[feature_cols].itertuples(index=False):
         txn = rec._asdict()
         txn["type"] = str(txn["type"])
-        snap = store.snapshot(txn["nameOrig"], txn["nameDest"], int(txn["step"]))
+        # Same atomic snapshot-then-record call as serving (online/offline parity).
+        snap = snapshot_and_record(
+            store, txn["nameOrig"], txn["nameDest"], int(txn["step"]), float(txn["amount"])
+        )
         feats = compute_features(txn, snap)
         rows.append([feats[f] for f in FEATURE_NAMES])
         rules_scores.append(evaluate_rules(txn, snap, ctx)[0])
-        store.record(txn["nameOrig"], txn["nameDest"], int(txn["step"]), float(txn["amount"]))
 
     out = pd.DataFrame(rows, columns=list(FEATURE_NAMES))
     out["rules_score"] = rules_scores
