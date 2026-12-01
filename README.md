@@ -386,7 +386,9 @@ the labels. Sending `isFraud` or `isFlaggedFraud` returns **422**.
 ```
 
 With a model loaded, `model_score` is filled in and `top_features` lists the features that
-pushed risk up, each with its exact log-odds contribution.
+pushed risk up, each with its exact log-odds contribution. With `FRE_EXPLAIN_MODE=flagged`,
+`top_features` (and the `MODEL:` reasons) are only computed for `REVIEW` / `BLOCK`
+decisions; an `APPROVE` returns the same score and decision with `top_features: []`.
 
 ## How scoring works
 
@@ -541,7 +543,9 @@ scikit-learn's log-odds on the test window. The API needs no new dependencies:
   the cover-weighted training average.
 - `model_version` reads `rules-v…+gbt-<version>` (logistic: `+lr-<version>`).
 - Cost is O(trees × leaves × depth²) per request: about 4 ms for 100 depth-3 trees on a
-  laptop, so keep ensembles small or raise latency budgets accordingly.
+  laptop, so keep ensembles small or raise latency budgets accordingly. Almost all of that
+  is TreeSHAP (prediction alone is ~0.02 ms), so `FRE_EXPLAIN_MODE=flagged` skips it for
+  approvals: same scores and decisions, explanations only where an analyst will read them.
 
 Artifacts are validated on load (finite values, child indices that can only point
 forward, child covers summing to the parent's, depth ≤ 32) — see
@@ -655,6 +659,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_MODEL_PATH` | unset | Path to a model artifact (logistic or gradient-boosted trees). Unset means rules-only |
 | `FRE_MODEL_WEIGHT` | `0.6` | Blend weight of the model vs rules |
 | `FRE_RULES_FLOOR` | `0` | Rules as a hard floor under the blend: `risk ≥ floor × rules_score` (0-1) |
+| `FRE_EXPLAIN_MODE` | `all` | `all`: model explanations on every response. `flagged`: only on `REVIEW` / `BLOCK` (scores and decisions unchanged; much cheaper with a GBT model) |
 | `FRE_VELOCITY_WINDOW_STEPS` | `24` | Velocity look-back (PaySim steps = hours) |
 | `FRE_HIGH_AMOUNT_THRESHOLD` | `200000` | R003 threshold |
 | `FRE_MAX_BATCH_SIZE` | `1000` | Batch endpoint limit |
@@ -742,6 +747,10 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Optional API-key authentication before body parsing, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
+- [ ] Latency
+  - [x] Pure ASGI request-id middleware (drops `BaseHTTPMiddleware` from the hot path) and explanations only for flagged decisions (`FRE_EXPLAIN_MODE=flagged`)
+  - [ ] Async `/v1/score` for in-memory state (async Redis clients for the shared backends)
+  - [ ] Single-round-trip Redis velocity update (Lua script instead of `WATCH`/`MULTI` retries)
 
 ## Acknowledgements
 

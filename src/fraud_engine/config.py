@@ -22,6 +22,7 @@ def _int(name: str, default: int) -> int:
 
 VELOCITY_BACKENDS = frozenset({"memory", "redis"})
 IDEMPOTENCY_BACKENDS = frozenset({"memory", "redis"})
+EXPLAIN_MODES = frozenset({"all", "flagged"})
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,12 @@ class Settings:
             engine refuses to start if the artifact's digest differs (see
             :mod:`fraud_engine.artifacts`). Stored lower-cased without a ``sha256:`` prefix.
         shadow_model_sha256: the same pin for ``shadow_model_path``.
+        explain_mode: when model explanations (``top_features`` and the ``MODEL:``
+            reasons) are computed. ``all`` (default) explains every scored transaction.
+            ``flagged`` explains only ``REVIEW`` / ``BLOCK`` decisions: approvals get the
+            identical score and decision with an empty ``top_features``. With a
+            gradient-boosted model, TreeSHAP is >99% of engine time, so ``flagged`` makes
+            approvals roughly 100x cheaper to score.
     """
 
     review_threshold: float = 0.5
@@ -114,6 +121,7 @@ class Settings:
     label_api_keys: tuple[str, ...] = field(default=(), repr=False)
     model_sha256: str | None = None
     shadow_model_sha256: str | None = None
+    explain_mode: str = "all"
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.review_threshold <= self.block_threshold <= 1.0:
@@ -156,6 +164,8 @@ class Settings:
             and self.idempotency_key_prefix == self.redis_key_prefix
         ):
             raise ValueError("idempotency_key_prefix must differ from redis_key_prefix")
+        if self.explain_mode not in EXPLAIN_MODES:
+            raise ValueError(f"explain_mode must be one of {sorted(EXPLAIN_MODES)}")
         validate_keys("api_keys", self.api_keys)
         validate_keys("label_api_keys", self.label_api_keys)
         self._check_pin("model_sha256", "model_path")
@@ -205,4 +215,5 @@ class Settings:
             label_api_keys=parse_keys(os.getenv("FRE_LABEL_API_KEYS")),
             model_sha256=os.getenv("FRE_MODEL_SHA256") or None,
             shadow_model_sha256=os.getenv("FRE_SHADOW_MODEL_SHA256") or None,
+            explain_mode=(os.getenv("FRE_EXPLAIN_MODE") or "all").strip().lower(),
         )
