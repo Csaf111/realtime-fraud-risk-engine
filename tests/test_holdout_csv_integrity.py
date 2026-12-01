@@ -1,4 +1,5 @@
 """CSV ingestion integrity regression tests for temporal holdout reports."""
+
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,11 @@ from fraud_engine.holdout_cli import evaluate_csv
         ("step,score,isFraud", "1.0,0.1,0", "nonnegative decimal"),
         ("step,score,isFraud", "1,inf,0", "finite"),
         ("step,score,isFraud", "1,0.1,True", "label must"),
-        ("step,score,isFraud", "1,0.1,0\n2,0.2,1\n3,0.3,0\n4,0.4,1\n5,0.5,0\n6,0.6,1\n7,0.7,0\n8,0.8,1\n9,0.9,0\n10,0.1,1\n11,0.2,0\n12,0.3,1\n13,0.4,0\n14,0.5,1\n15,0.6,0\n16,0.7,1\n17,0.8,0\n18,0.9,1\n19,0.1,0\n20,0.2,1", ""),
+        (
+            "step,score,isFraud",
+            "1,0.1,0\n2,0.2,1\n3,0.3,0\n4,0.4,1\n5,0.5,0\n6,0.6,1\n7,0.7,0\n8,0.8,1\n9,0.9,0\n10,0.1,1\n11,0.2,0\n12,0.3,1\n13,0.4,0\n14,0.5,1\n15,0.6,0\n16,0.7,1\n17,0.8,0\n18,0.9,1\n19,0.1,0\n20,0.2,1",
+            "",
+        ),
     ],
 )
 def test_csv_integrity(tmp_path: Path, header: str, rows: str, message: str) -> None:
