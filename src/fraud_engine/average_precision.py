@@ -4,14 +4,17 @@ Average precision is the step-wise area under the precision-recall curve,
 not trapezoidal PR-AUC. Equal scores are evaluated as one threshold group:
 their arbitrary input ordering cannot inflate performance.
 """
+
 from __future__ import annotations
 
+from collections.abc import Sequence
 from math import isfinite
-from typing import Sequence
 
 
 def average_precision(
-    scores: Sequence[float], labels: Sequence[int], indices: Sequence[int],
+    scores: Sequence[float],
+    labels: Sequence[int],
+    indices: Sequence[int],
 ) -> float | None:
     """Return AP, or None when the partition has no positive examples.
 

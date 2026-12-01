@@ -4,6 +4,7 @@ Input is a CSV with step, score, isFraud columns. Scores must have been generate
 without labels, post-event fields, or future velocity. This utility cannot verify
 the provenance of supplied scores.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -17,8 +18,11 @@ from .temporal_holdout import chronological_holdout
 
 
 def evaluate_csv(
-    path: Path, *, train_fraction: float = 0.6,
-    validation_fraction: float = 0.2, embargo_steps: int = 1,
+    path: Path,
+    *,
+    train_fraction: float = 0.6,
+    validation_fraction: float = 0.2,
+    embargo_steps: int = 1,
     budgets: tuple[float, ...] = (0.001, 0.005, 0.01),
 ) -> dict:
     steps: list[int] = []
@@ -44,8 +48,10 @@ def evaluate_csv(
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"invalid row {row_number}: {exc}") from exc
     split = chronological_holdout(
-        steps, train_fraction=train_fraction,
-        validation_fraction=validation_fraction, embargo_steps=embargo_steps,
+        steps,
+        train_fraction=train_fraction,
+        validation_fraction=validation_fraction,
+        embargo_steps=embargo_steps,
     )
     result = evaluate_holdout(scores, labels, split, budgets=budgets)
     result["source_rows"] = len(steps)
@@ -63,11 +69,17 @@ def main() -> None:
     parser.add_argument("--validation-fraction", type=float, default=0.2)
     parser.add_argument("--embargo-steps", type=int, default=1)
     args = parser.parse_args()
-    print(json.dumps(evaluate_csv(
-        args.csv_path, train_fraction=args.train_fraction,
-        validation_fraction=args.validation_fraction,
-        embargo_steps=args.embargo_steps,
-    ), indent=2))
+    print(
+        json.dumps(
+            evaluate_csv(
+                args.csv_path,
+                train_fraction=args.train_fraction,
+                validation_fraction=args.validation_fraction,
+                embargo_steps=args.embargo_steps,
+            ),
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

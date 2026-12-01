@@ -9,9 +9,7 @@ does **not** make the existing v1 scoring API pre-authorisation safe.
 ```python
 from fraud_engine.temporal_holdout import chronological_holdout
 
-split = chronological_holdout(
-    steps, train_fraction=0.6, validation_fraction=0.2, embargo_steps=1
-)
+split = chronological_holdout(steps, train_fraction=0.6, validation_fraction=0.2, embargo_steps=1)
 train_rows = [rows[i] for i in split.train]
 validation_rows = [rows[i] for i in split.validation]
 test_rows = [rows[i] for i in split.test]

@@ -1,4 +1,5 @@
 """Regression tests for fixed-capacity, partition-aware evaluation."""
+
 import math
 
 import pytest
@@ -8,7 +9,9 @@ from fraud_engine.temporal_holdout import HoldoutSplit, chronological_holdout
 
 
 def test_partition_uses_local_budget_and_stable_ties():
-    result = evaluate_partition([0.8, 0.8, 0.2, 0.1], [0, 1, 1, 0], (0, 1, 2, 3), budgets=(0.25, 0.5))
+    result = evaluate_partition(
+        [0.8, 0.8, 0.2, 0.1], [0, 1, 1, 0], (0, 1, 2, 3), budgets=(0.25, 0.5)
+    )
     assert result["alert_budgets"]["0.25"]["alerts"] == 1
     assert result["alert_budgets"]["0.25"]["true_positives"] == 0
     assert result["alert_budgets"]["0.5"]["true_positives"] == 1
@@ -23,7 +26,11 @@ def test_holdout_keeps_test_separate_and_excludes_embargo():
     result = evaluate_holdout(scores, labels, split, budgets=(0.5,))
     assert result["test"]["records"] == len(split.test)
     assert result["embargoed_records"] == len(split.embargoed)
-    assert sum(result[p]["records"] for p in ("train", "validation", "test")) + result["embargoed_records"] == 30
+    assert (
+        sum(result[p]["records"] for p in ("train", "validation", "test"))
+        + result["embargoed_records"]
+        == 30
+    )
 
 
 def test_zero_fraud_population():
@@ -31,17 +38,20 @@ def test_zero_fraud_population():
     assert result["alert_budgets"]["0.5"]["recall"] == 0
 
 
-@pytest.mark.parametrize("scores,labels,indices,budgets", [
-    ([math.nan], [1], [0], (1.0,)),
-    ([math.inf], [1], [0], (1.0,)),
-    ([0.2], [2], [0], (1.0,)),
-    ([0.2], [True], [0], (1.0,)),
-    ([0.2], [1], [0, 0], (1.0,)),
-    ([0.2], [1], [1], (1.0,)),
-    ([0.2], [1], [], (1.0,)),
-    ([0.2], [1], [0], (math.nan,)),
-    ([0.2], [1], [0], (0.0,)),
-])
+@pytest.mark.parametrize(
+    "scores,labels,indices,budgets",
+    [
+        ([math.nan], [1], [0], (1.0,)),
+        ([math.inf], [1], [0], (1.0,)),
+        ([0.2], [2], [0], (1.0,)),
+        ([0.2], [True], [0], (1.0,)),
+        ([0.2], [1], [0, 0], (1.0,)),
+        ([0.2], [1], [1], (1.0,)),
+        ([0.2], [1], [], (1.0,)),
+        ([0.2], [1], [0], (math.nan,)),
+        ([0.2], [1], [0], (0.0,)),
+    ],
+)
 def test_invalid_inputs(scores, labels, indices, budgets):
     with pytest.raises(ValueError):
         evaluate_partition(scores, labels, indices, budgets=budgets)
