@@ -6,7 +6,6 @@ Run locally:  uvicorn fraud_engine.api:app --reload
 from __future__ import annotations
 
 import logging
-import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Protocol, runtime_checkable
 
@@ -30,6 +29,7 @@ from .idempotency import (
 from .limits import BodySizeLimitMiddleware
 from .metrics import Metrics
 from .outcomes import LabelStatus, OutcomeTracker
+from .request_id import RequestIdMiddleware
 from .schemas import (
     BatchRequest,
     BatchResponse,
@@ -222,12 +222,9 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
     # and inside the request-id middleware (the 401 still carries an x-request-id).
     app.add_middleware(ApiKeyMiddleware, auth=auth)
 
-    @app.middleware("http")
-    async def request_id(request: Request, call_next):
-        rid = request.headers.get("x-request-id") or str(uuid.uuid4())
-        response: Response = await call_next(request)
-        response.headers["x-request-id"] = rid
-        return response
+    # Pure ASGI (not @app.middleware("http"), which adds BaseHTTPMiddleware's per-request
+    # re-streaming overhead). Outside auth and the body limit, so their 401/413/400 carry it.
+    app.add_middleware(RequestIdMiddleware)
 
     # Added last, so it is the outermost middleware: it sees the final status of every
     # response, including 401 (auth), 413/400 (body limit) and 422 (validation).
