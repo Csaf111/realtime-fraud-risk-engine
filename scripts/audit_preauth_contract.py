@@ -4,6 +4,7 @@ Run: python scripts/audit_preauth_contract.py
 Exit 0 produces a JSON audit report; --strict exits 1 when violations exist.
 The audit intentionally reports known v1 defects until migration is complete.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -43,7 +44,9 @@ def audit(root: Path = ROOT) -> dict[str, object]:
     findings: list[dict[str, object]] = []
     for filename in TARGETS:
         path = root / "src" / "fraud_engine" / filename
-        findings.extend(inspect_source(path.read_text(encoding="utf-8"), str(path.relative_to(root))))
+        findings.extend(
+            inspect_source(path.read_text(encoding="utf-8"), str(path.relative_to(root)))
+        )
     return {
         "contract": "pre-authorisation",
         "status": "fail" if findings else "pass",

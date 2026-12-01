@@ -1,4 +1,5 @@
 """Tests for reproducible operational ranking metrics."""
+
 import pytest
 
 from fraud_engine.alert_budget import evaluate_alert_budgets
@@ -33,16 +34,19 @@ def test_zero_positive_holdout():
     assert result.precision == 0
 
 
-@pytest.mark.parametrize("scores,labels,budgets", [
-    ([], [], [0.5]),
-    ([0.1], [], [0.5]),
-    ([float("nan")], [1], [0.5]),
-    ([float("inf")], [1], [0.5]),
-    ([0.1], [2], [0.5]),
-    ([0.1], [1], [0]),
-    ([0.1], [1], [1.1]),
-    ([0.1], [1], [float("nan")]),
-])
+@pytest.mark.parametrize(
+    "scores,labels,budgets",
+    [
+        ([], [], [0.5]),
+        ([0.1], [], [0.5]),
+        ([float("nan")], [1], [0.5]),
+        ([float("inf")], [1], [0.5]),
+        ([0.1], [2], [0.5]),
+        ([0.1], [1], [0]),
+        ([0.1], [1], [1.1]),
+        ([0.1], [1], [float("nan")]),
+    ],
+)
 def test_rejects_invalid_inputs(scores, labels, budgets):
     with pytest.raises(ValueError):
         evaluate_alert_budgets(scores, labels, budgets)
