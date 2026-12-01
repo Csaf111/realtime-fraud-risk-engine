@@ -17,9 +17,13 @@ The scoring has two layers:
    baseline (its per-feature contributions are exact, so the explanation *is* the model) or
    gradient-boosted trees with exact TreeSHAP explanations. Both are served in pure Python.
 
-The offline pipeline is built to be **leakage-safe**: it uses the same feature code as the
-API, point-in-time velocity features, a time-based split with a gap, and checks that stop
-training if anything leaks. See [docs/leakage-safe-preprocessing.md](docs/leakage-safe-preprocessing.md).
+The offline pipeline shares feature code with the API, uses prior-event velocity and a
+time-based split with a gap. These controls address temporal and label leakage, but do
+not establish that all inputs are available before authorisation. The current v1 model
+and rules consume post-transaction balances (`newbalanceOrig`, `newbalanceDest`). Treat
+v1 as a retrospective scoring demonstration, not a live pre-authorisation decision engine.
+See [the decision-time contract](docs/decision-time-contract.md) and
+[preprocessing controls](docs/leakage-safe-preprocessing.md).
 
 > **Status:** starter project / baseline. PaySim is synthetic and has known artefacts, so
 > treat offline metrics accordingly (details in the dataset doc).
@@ -76,10 +80,62 @@ Interactive docs live at `/docs` (Swagger) and `/redoc`.
 | `POST` | `/v1/labels` | Report delayed fraud labels for scored transactions (monitoring only) |
 | `GET` | `/v1/rules` | The rulebook (code, description, points) |
 | `GET` | `/health` | Liveness |
-| `GET` | `/ready` | Readiness + mode (`rules-only` / `rules+model`) + model version |
+| `GET` | `/ready` | Readiness + mode (`rules-only` / `rules+model`) + model version; pings Redis backends and returns `503` if one is unreachable |
 | `GET` | `/metrics` | Prometheus-format counters, latency histogram, per-rule hits, score histogram |
 
 Every response carries an `x-request-id` header. The API echoes yours or generates one.
+
+**API-key authentication (optional).** Set `FRE_API_KEYS` (comma-separated, so keys can be
+rotated with an overlap) and every `/v1/*` path requires `Authorization: Bearer <key>` or
+`x-api-key: <key>`; unknown `/v1` paths are denied too. `POST /v1/labels` has its own scope:
+set `FRE_LABEL_API_KEYS` so a payment client that can score cannot also post fraud labels
+(which would poison the `fre_label_*` metrics and the retraining feedback log); unset, it
+falls back to `FRE_API_KEYS`. The check runs in an ASGI middleware **before** the body is
+read, so an unauthenticated caller gets `401` + `WWW-Authenticate` without costing any
+parsing or seeing a `422` schema error. Keys must be 16-256 printable ASCII characters, are
+held only as SHA-256 digests, compared in constant time, and never logged or exported
+(failures: `fre_auth_failures_total{scope, reason}`). `/health`, `/ready`, `/metrics` and
+the docs stay open for probes and scrapers. With no keys set the API is open, as before, and
+a `staging` / `production` replica logs a warning for every open scope.
+
+```bash
+export FRE_API_KEYS="$(openssl rand -hex 24)"
+curl -s -X POST localhost:8000/v1/score -H "x-api-key: $FRE_API_KEYS" \
+  -H 'content-type: application/json' -d @scripts/sample_benign.json
+```
+
+`/health` is liveness only (the process is up). `/ready` is the probe to route traffic on:
+when `FRE_VELOCITY_BACKEND=redis` or `FRE_IDEMPOTENCY_BACKEND=redis`, it pings each Redis
+backend on every call, reports `"dependencies": {"velocity_store": "ok", ...}`, and answers
+`503` with `"status": "not_ready"` while any of them is unreachable, so a load balancer stops
+sending a replica requests it would fail. It recovers on its own once Redis is back. Failures
+are reported as `error: <ExceptionType>` only; the full error (which may include the Redis
+host) goes to the log, never to the response.
+
+Request bodies are capped at `FRE_MAX_BODY_BYTES` (2 MiB by default) **before** any JSON is
+parsed, so an oversized payload is refused with `413` without being buffered or decoded,
+including chunked uploads without a `Content-Length`.
+
+Scoring is **idempotent per `transaction_id`**. Retrying a request with the same id and the
+same payload returns the original result (with an `x-idempotent-replay: true` header) and
+does not record the transaction in velocity state again, so a client or gateway retry can't
+inflate its own account's velocity or get a harsher decision the second time. The same id
+with a *different* payload is rejected with `409`; a duplicate that arrives while the first
+is still being scored waits for it (or gets `503` + `Retry-After` after 5 s). The batch
+endpoint applies the same rule to every transaction it records, rejects a batch that
+reuses one id for different payloads before scoring any of it, and what-if batches
+(`update_state: false`) bypass the cache. The last `FRE_IDEMPOTENCY_CAPACITY` ids are kept
+per replica; requests without a `transaction_id` are always scored.
+
+With several replicas behind a load balancer, a retry often lands on a *different* replica.
+Set `FRE_IDEMPOTENCY_BACKEND=redis` (same `redis` extra and `FRE_REDIS_URL` as the velocity
+backend) to share claims and results across replicas: exactly one request cluster-wide wins
+`SET NX` on `<FRE_IDEMPOTENCY_KEY_PREFIX>:<transaction_id>` and scores the id, every other
+replica replays its result (or gets `409` / waits, as above). A claim is a 30 s lease, so a
+replica that dies mid-request can't wedge an id; completing or releasing is compare-and-set
+on the claim token, so a stale claimant never overwrites a newer one
+(`fre_idempotency_lease_lost_total`). Results are kept for `FRE_IDEMPOTENCY_TTL_SECONDS`
+(default 24 h) instead of the capacity bound.
 
 ### Monitoring metrics
 
@@ -94,11 +150,19 @@ Every response carries an `x-request-id` header. The API echoes yours or generat
 | `fre_score_drift_window_count` | gauge | Live scores currently in the drift window |
 | `fre_feature_psi{feature}` | gauge | PSI of each model input over the last `FRE_DRIFT_WINDOW` transactions vs the training feature reference (only with `FRE_FEATURE_REFERENCE_PATH`, once warm) |
 | `fre_feature_drift_window_count` | gauge | Feature vectors currently in the feature drift window |
+| `fre_velocity_keys` | gauge | Account keys held by the in-memory velocity store (bounded by accounts active in the last `FRE_VELOCITY_WINDOW_STEPS`) |
+| `fre_velocity_evicted_keys_total` | counter | Idle velocity keys evicted once all their events left the window (in-memory backend only) |
+| `fre_idempotent_replays_total` | counter | Retried `transaction_id`s answered from the idempotency cache (not re-scored or re-observed) |
+| `fre_idempotency_conflicts_total` | counter | `transaction_id`s reused with a different payload (`409`) |
+| `fre_idempotency_keys`, `fre_idempotency_evicted_total` | gauge / counter | Ids held for replay; oldest ids evicted at `FRE_IDEMPOTENCY_CAPACITY` (in-memory backend only) |
+| `fre_idempotency_lease_lost_total` | counter | Redis backend: claims whose lease expired and was taken over before the result was stored |
 | `fre_feature_drift_skipped_total` | counter | Feature vectors skipped because a value was non-finite |
 | `fre_shadow_scored_total`, `fre_shadow_errors_total` | counter | Shadow model successes / failures (only with `FRE_SHADOW_MODEL_PATH`) |
 | `fre_shadow_decisions_total{decision}` | counter | Decisions the shadow model *would* have made |
 | `fre_shadow_disagreements_total{primary,shadow}` | counter | Live vs shadow decision mismatches |
 | `fre_shadow_abs_score_delta_sum`, `fre_shadow_latency_ms_sum` | counter | Score gap and extra latency, for averages |
+| `fre_http_responses_total{route,status}` | counter | Every HTTP response by route template and status code, including `401` / `413` / `422` rejected before a handler runs; unknown paths share `route="unmatched"` |
+| `fre_http_request_duration_ms{route}` | histogram (1 … 1000 ms) | End-to-end request duration per route template (middleware + parsing + scoring), vs `fre_scoring_latency_ms` which times the engine only |
 | `fre_labels_received_total{status}` | counter | Delayed labels by join result: `matched`, `unknown`, `duplicate` |
 | `fre_labelled_outcomes_total{decision,label}` | counter | Served decisions joined to their label (`fraud` / `legit`) |
 | `fre_label_precision{level}`, `fre_label_recall{level}` | gauge | Rolling precision / recall over the last `FRE_LABEL_WINDOW` labelled outcomes; `level="alert"` (REVIEW or BLOCK) and `level="block"` |
@@ -109,6 +173,24 @@ Per-rule hit rate in PromQL:
 A jump in one rule's hit rate, or a shift in the score histogram, is the earliest signal of
 upstream data changes or a new attack pattern. Labels carry only rule codes, never account
 names or amounts.
+
+Server error ratio and rejection mix in PromQL (`fre_requests_total` is counted inside
+the handlers, so it misses every request rejected before one runs; the `fre_http_*` series
+see them all):
+
+```yaml
+- alert: FraudApiServerErrors
+  expr: |
+    sum(rate(fre_http_responses_total{route=~"/v1/.*",status=~"5.."}[5m]))
+      / sum(rate(fre_http_responses_total{route=~"/v1/.*"}[5m])) > 0.01
+  for: 10m
+  labels: {severity: page}
+  annotations:
+    summary: "More than 1% of scoring API responses are 5xx"
+```
+
+`sum by (status) (rate(fre_http_responses_total{route="/v1/score"}[15m]))` shows whether
+rejections are auth (`401`), oversize (`413`), schema (`422`) or idempotency conflicts (`409`).
 
 Shadow disagreement rate in PromQL:
 `sum(rate(fre_shadow_disagreements_total[1h])) / rate(fre_shadow_scored_total[1h])`.
@@ -304,7 +386,9 @@ the labels. Sending `isFraud` or `isFlaggedFraud` returns **422**.
 ```
 
 With a model loaded, `model_score` is filled in and `top_features` lists the features that
-pushed risk up, each with its exact log-odds contribution.
+pushed risk up, each with its exact log-odds contribution. With `FRE_EXPLAIN_MODE=flagged`,
+`top_features` (and the `MODEL:` reasons) are only computed for `REVIEW` / `BLOCK`
+decisions; an `APPROVE` returns the same score and decision with `top_features: []`.
 
 ## How scoring works
 
@@ -356,9 +440,14 @@ FRE_VELOCITY_BACKEND=redis FRE_REDIS_URL=redis://localhost:6379/0 make run
 
 `RedisVelocityStore` implements the same `VelocityBackend` interface and window semantics
 as the in-memory store; a parity test replays a random step-ordered stream through both
-and requires identical snapshots. `snapshot` and `record` are separate round trips, so
-two replicas scoring the *same account* concurrently can miss each other's in-flight
-event; partition traffic by account if you need a strict order.
+and requires identical snapshots. Serving reads and writes velocity in one atomic
+`snapshot_and_record` step: a single lock in memory, an optimistic `WATCH`/`MULTI`
+transaction in Redis (retried on conflict, `VelocityContentionError` after
+`max_atomic_retries`). A burst of concurrent transactions on the *same account*, even
+across replicas, is therefore serialised: the k-th event sees the k-1 before it instead of
+all of them reading the same stale count and slipping under the velocity rules. Events in
+the same step still have no defined order between them; partition traffic by account if
+you need a strict order.
 
 ## Training on PaySim
 
@@ -381,6 +470,25 @@ event; partition traffic by account if you need a strict order.
 `train.py` always prints **model vs rules-only** metrics (ROC-AUC, PR-AUC, precision,
 recall) on a future, gapped test window. It also writes `models/baseline.metrics.json`
 with the split boundaries and the leakage report.
+
+### Pinning the model artifact (SHA-256)
+
+Training prints the artifact's digest (`Pin it: FRE_MODEL_SHA256=…`; `train --feedback`
+prints `FRE_SHADOW_MODEL_SHA256=…`). Deploy it next to the path:
+
+```bash
+FRE_MODEL_PATH=models/baseline.json \
+FRE_MODEL_SHA256=$(sha256sum models/baseline.json | cut -d' ' -f1) make run
+```
+
+The engine hashes the exact bytes it is about to parse (read once, so there is no
+check-then-reopen race) and refuses to start with `ArtifactIntegrityError` on a mismatch,
+so a swapped, truncated or stale file on a volume never scores traffic. A failed start
+keeps the replica out of rotation (readiness never goes green). `/ready` reports
+`model_sha256` (always, when a file was loaded) and `model_pinned`, plus
+`shadow_model_sha256` for a shadow candidate, so you can confirm every replica serves
+the same bytes. Digests are case-insensitive and may carry a `sha256:` prefix. Setting a
+pin without its path is a configuration error.
 
 ### Thresholds from an alert budget
 
@@ -435,7 +543,9 @@ scikit-learn's log-odds on the test window. The API needs no new dependencies:
   the cover-weighted training average.
 - `model_version` reads `rules-v…+gbt-<version>` (logistic: `+lr-<version>`).
 - Cost is O(trees × leaves × depth²) per request: about 4 ms for 100 depth-3 trees on a
-  laptop, so keep ensembles small or raise latency budgets accordingly.
+  laptop, so keep ensembles small or raise latency budgets accordingly. Almost all of that
+  is TreeSHAP (prediction alone is ~0.02 ms), so `FRE_EXPLAIN_MODE=flagged` skips it for
+  approvals: same scores and decisions, explanations only where an analyst will read them.
 
 Artifacts are validated on load (finite values, child indices that can only point
 forward, child covers summing to the parent's, depth ≤ 32) — see
@@ -491,6 +601,7 @@ make lint typecheck
 | `test_features.py` | Every feature, ordering contract, edge cases |
 | `test_state.py` | Window maths, no self/future visibility, caps |
 | `test_state_redis.py` | Redis backend (fakeredis): same window semantics, parity with in-memory, shared state across replicas, namespacing |
+| `test_idempotency_redis.py` | Shared idempotency (fakeredis): cross-replica replay and `409`, waiting duplicates, lease expiry/takeover, TTL, two API replicas recording velocity once |
 | `test_rules.py` | Each rule, capping, ordering, configurable thresholds |
 | `test_model.py` | Contributions sum to the logit, persistence, schema guards |
 | `test_trees.py` | Gradient-boosted trees: TreeSHAP equals brute-force Shapley values, additivity, scikit-learn export parity, artifact validation, loader dispatch, serving + shadowing |
@@ -518,7 +629,8 @@ docker compose up --build                  # same, via compose
 The image is multi-stage and runs as a non-root user. It contains only the serving
 dependencies (FastAPI, Uvicorn, Pydantic; no pandas or scikit-learn) and has a built-in
 `HEALTHCHECK`. To serve a model, mount `models/` and set
-`FRE_MODEL_PATH=/app/models/baseline.json`.
+`FRE_MODEL_PATH=/app/models/baseline.json` (and pin it with `FRE_MODEL_SHA256`, see
+[Pinning the model artifact](#pinning-the-model-artifact-sha-256)).
 
 ## CI/CD and branches
 
@@ -547,9 +659,11 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_MODEL_PATH` | unset | Path to a model artifact (logistic or gradient-boosted trees). Unset means rules-only |
 | `FRE_MODEL_WEIGHT` | `0.6` | Blend weight of the model vs rules |
 | `FRE_RULES_FLOOR` | `0` | Rules as a hard floor under the blend: `risk ≥ floor × rules_score` (0-1) |
+| `FRE_EXPLAIN_MODE` | `all` | `all`: model explanations on every response. `flagged`: only on `REVIEW` / `BLOCK` (scores and decisions unchanged; much cheaper with a GBT model) |
 | `FRE_VELOCITY_WINDOW_STEPS` | `24` | Velocity look-back (PaySim steps = hours) |
 | `FRE_HIGH_AMOUNT_THRESHOLD` | `200000` | R003 threshold |
 | `FRE_MAX_BATCH_SIZE` | `1000` | Batch endpoint limit |
+| `FRE_MAX_BODY_BYTES` | `2097152` | Max request body (bytes), enforced before JSON parsing: oversized `Content-Length` or streamed bodies get `413`, malformed `Content-Length` gets `400`. Must fit a full batch (~300 B per transaction) |
 | `FRE_ENVIRONMENT` | `local` | Reported by `/ready` |
 | `FRE_VELOCITY_BACKEND` | `memory` | `memory` (per process) or `redis` (shared across replicas; needs the `redis` extra) |
 | `FRE_REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL for the `redis` backend |
@@ -558,10 +672,18 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_FEATURE_REFERENCE_PATH` | unset | Training per-feature reference; enables `fre_feature_psi` |
 | `FRE_DRIFT_WINDOW` | `5000` | Live scores / feature vectors in the rolling PSI windows |
 | `FRE_DRIFT_MIN_SAMPLES` | `500` | Observations needed before PSI is reported |
+| `FRE_MODEL_SHA256` | unset | Pinned SHA-256 of the `FRE_MODEL_PATH` file; startup fails on a mismatch. Requires `FRE_MODEL_PATH` |
 | `FRE_SHADOW_MODEL_PATH` | unset | Candidate model scored in shadow mode: same features, never affects the response; compared via `fre_shadow_*` metrics |
+| `FRE_SHADOW_MODEL_SHA256` | unset | Pinned SHA-256 of the `FRE_SHADOW_MODEL_PATH` file; startup fails on a mismatch |
 | `FRE_LABEL_PENDING_CAPACITY` | `100000` | Served decisions kept awaiting a delayed label (`0` disables `/v1/labels`) |
 | `FRE_LABEL_WINDOW` | `5000` | Labelled outcomes in the rolling precision/recall window |
 | `FRE_FEEDBACK_LOG_PATH` | unset | JSONL file of served features joined to delayed labels, for retraining |
+| `FRE_IDEMPOTENCY_CAPACITY` | `100000` | Recent `transaction_id` results kept so retries replay the original decision (`0` disables, for either backend) |
+| `FRE_IDEMPOTENCY_BACKEND` | `memory` | `memory` (per replica) or `redis` (shared across replicas via `FRE_REDIS_URL`; needs the `redis` extra) |
+| `FRE_IDEMPOTENCY_TTL_SECONDS` | `86400` | How long the `redis` backend keeps a completed result for replay |
+| `FRE_IDEMPOTENCY_KEY_PREFIX` | `fre:idempotency` | Namespace for idempotency keys in Redis (must differ from `FRE_REDIS_KEY_PREFIX`) |
+| `FRE_API_KEYS` | unset | Comma-separated API keys required on `/v1/*` (Bearer or `x-api-key`; 16-256 chars). Unset leaves scoring open |
+| `FRE_LABEL_API_KEYS` | unset | Separate keys for `POST /v1/labels`; unset falls back to `FRE_API_KEYS` |
 | `PORT` | `8000` | Container listen port |
 
 ## Project layout
@@ -570,10 +692,13 @@ are in [docs/cicd.md](docs/cicd.md).
 .
 ├── src/fraud_engine/
 │   ├── api.py             FastAPI app (create_app factory)
+│   ├── auth.py            Optional API-key auth middleware (score / labels scopes)
 │   ├── scoring.py         RiskEngine: features → rules → model → decision
 │   ├── features.py        Shared online/offline feature code
 │   ├── state.py           Point-in-time VelocityStore + backend factory
 │   ├── state_redis.py     Redis-backed VelocityStore (optional extra)
+│   ├── idempotency.py     Per-transaction_id replay cache + backend factory
+│   ├── idempotency_redis.py  Shared Redis idempotency store (optional extra)
 │   ├── rules.py           Rulebook R001–R008
 │   ├── model.py           Pure-Python logistic baseline + exact explanations
 │   ├── trees.py           Pure-Python gradient-boosted trees + exact TreeSHAP
@@ -613,6 +738,19 @@ are in [docs/cicd.md](docs/cicd.md).
   - [x] Capture: served features joined to delayed labels in a JSONL log (`FRE_FEEDBACK_LOG_PATH`, `read_feedback` / `feedback_dataset`)
   - [x] Retrain from the feedback log (`train --feedback`) and deploy the result as a shadow model (`FRE_SHADOW_MODEL_PATH`)
   - [x] Promotion gate: candidate vs live on the unseen, labelled tail of the feedback log (`python -m fraud_engine.promote`, exit code = verdict)
+- [x] Request body size limit enforced before JSON parsing (`FRE_MAX_BODY_BYTES`, `413` / `400`)
+- [x] Bounded in-memory velocity state: idle account keys evicted once outside the window, snapshot-exact (`fre_velocity_keys`, `fre_velocity_evicted_keys_total`)
+- [x] Idempotent scoring per `transaction_id`: retries replay the original result without re-recording velocity; reused id + different payload → `409` (`FRE_IDEMPOTENCY_CAPACITY`, `fre_idempotent_replays_total`)
+- [x] Atomic velocity read-then-write (`snapshot_and_record`): concurrent bursts on one account can't share a stale snapshot (in-memory lock; Redis `WATCH`/`MULTI` with bounded retries)
+- [x] Shared idempotency across replicas: Redis `SET NX` claims with a lease, compare-and-set completion, TTL retention (`FRE_IDEMPOTENCY_BACKEND=redis`, `fre_idempotency_lease_lost_total`)
+- [x] Dependency-aware readiness: `/ready` pings the Redis velocity / idempotency backends and returns `503 not_ready` while one is unreachable (no secrets in the probe body)
+- [x] Optional API-key authentication before body parsing, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
+- [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
+- [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
+- [ ] Latency
+  - [x] Pure ASGI request-id middleware (drops `BaseHTTPMiddleware` from the hot path) and explanations only for flagged decisions (`FRE_EXPLAIN_MODE=flagged`)
+  - [ ] Async `/v1/score` for in-memory state (async Redis clients for the shared backends)
+  - [ ] Single-round-trip Redis velocity update (Lua script instead of `WATCH`/`MULTI` retries)
 
 ## Acknowledgements
 

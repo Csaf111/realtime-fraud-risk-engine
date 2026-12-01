@@ -5,6 +5,10 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+from .artifacts import normalize_sha256
+from .auth import parse_keys, validate_keys
+from .limits import DEFAULT_MAX_BODY_BYTES, MIN_MAX_BODY_BYTES
+
 
 def _float(name: str, default: float) -> float:
     raw = os.getenv(name)
@@ -17,6 +21,8 @@ def _int(name: str, default: int) -> int:
 
 
 VELOCITY_BACKENDS = frozenset({"memory", "redis"})
+IDEMPOTENCY_BACKENDS = frozenset({"memory", "redis"})
+EXPLAIN_MODES = frozenset({"all", "flagged"})
 
 
 @dataclass(frozen=True)
@@ -36,6 +42,9 @@ class Settings:
             steps (1 step = 1 simulated hour).
         high_amount_threshold: amount above which rule R003 fires.
         max_batch_size: maximum transactions accepted by the batch endpoint.
+        max_body_bytes: maximum HTTP request body size in bytes, enforced before any JSON
+            is parsed (``413`` above it). Must fit a full batch of ``max_batch_size``
+            transactions (about 300 bytes each as JSON).
         velocity_backend: ``memory`` (per-process, default) or ``redis`` (shared across
             replicas; requires the ``redis`` extra).
         redis_url: connection URL used when ``velocity_backend == "redis"``.
@@ -58,6 +67,29 @@ class Settings:
         feedback_log_path: optional JSONL file. When set, every label that joins a served
             decision appends ``(served features, label)`` there for offline retraining
             (see :mod:`fraud_engine.feedback`). Requires label tracking to be enabled.
+        idempotency_capacity: most recent ``transaction_id`` results kept so a retried
+            request gets its original decision without re-recording velocity (see
+            :mod:`fraud_engine.idempotency`). ``0`` disables idempotent replay (for either
+            backend). Only bounds the ``memory`` backend; Redis entries expire by TTL.
+        idempotency_backend: ``memory`` (per replica, default) or ``redis`` (claims and
+            results shared across replicas via ``redis_url``, so a retry that lands on
+            another replica also replays; requires the ``redis`` extra).
+        idempotency_ttl_seconds: how long the ``redis`` backend keeps a completed result.
+        idempotency_key_prefix: namespace for idempotency keys in Redis.
+        api_keys: keys accepted on the ``/v1/*`` scoring endpoints (see
+            :mod:`fraud_engine.auth`). Empty (default) leaves them unauthenticated.
+        label_api_keys: keys accepted on ``POST /v1/labels``. Empty falls back to
+            ``api_keys``. Both are excluded from ``repr`` so they never reach a log.
+        model_sha256: optional pinned SHA-256 of the ``model_path`` file. When set, the
+            engine refuses to start if the artifact's digest differs (see
+            :mod:`fraud_engine.artifacts`). Stored lower-cased without a ``sha256:`` prefix.
+        shadow_model_sha256: the same pin for ``shadow_model_path``.
+        explain_mode: when model explanations (``top_features`` and the ``MODEL:``
+            reasons) are computed. ``all`` (default) explains every scored transaction.
+            ``flagged`` explains only ``REVIEW`` / ``BLOCK`` decisions: approvals get the
+            identical score and decision with an empty ``top_features``. With a
+            gradient-boosted model, TreeSHAP is >99% of engine time, so ``flagged`` makes
+            approvals roughly 100x cheaper to score.
     """
 
     review_threshold: float = 0.5
@@ -68,6 +100,7 @@ class Settings:
     velocity_window_steps: int = 24
     high_amount_threshold: float = 200_000.0
     max_batch_size: int = 1000
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     environment: str = field(default="local")
     velocity_backend: str = "memory"
     redis_url: str = "redis://localhost:6379/0"
@@ -80,6 +113,15 @@ class Settings:
     label_pending_capacity: int = 100_000
     label_window: int = 5000
     feedback_log_path: str | None = None
+    idempotency_capacity: int = 100_000
+    idempotency_backend: str = "memory"
+    idempotency_ttl_seconds: int = 86_400
+    idempotency_key_prefix: str = "fre:idempotency"
+    api_keys: tuple[str, ...] = field(default=(), repr=False)
+    label_api_keys: tuple[str, ...] = field(default=(), repr=False)
+    model_sha256: str | None = None
+    shadow_model_sha256: str | None = None
+    explain_mode: str = "all"
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.review_threshold <= self.block_threshold <= 1.0:
@@ -90,6 +132,10 @@ class Settings:
             raise ValueError("rules_floor must be between 0 and 1")
         if self.velocity_window_steps < 1:
             raise ValueError("velocity_window_steps must be >= 1")
+        if self.max_batch_size < 1:
+            raise ValueError("max_batch_size must be >= 1")
+        if self.max_body_bytes < MIN_MAX_BODY_BYTES:
+            raise ValueError(f"max_body_bytes must be >= {MIN_MAX_BODY_BYTES}")
         if self.velocity_backend not in VELOCITY_BACKENDS:
             raise ValueError(f"velocity_backend must be one of {sorted(VELOCITY_BACKENDS)}")
         if not self.redis_key_prefix:
@@ -104,6 +150,38 @@ class Settings:
             raise ValueError("label_window must be >= 1")
         if self.feedback_log_path and self.label_pending_capacity == 0:
             raise ValueError("feedback_log_path requires label_pending_capacity > 0")
+        if self.idempotency_capacity < 0:
+            raise ValueError("idempotency_capacity must be >= 0")
+        if self.idempotency_backend not in IDEMPOTENCY_BACKENDS:
+            raise ValueError(f"idempotency_backend must be one of {sorted(IDEMPOTENCY_BACKENDS)}")
+        if self.idempotency_ttl_seconds < 1:
+            raise ValueError("idempotency_ttl_seconds must be >= 1")
+        if not self.idempotency_key_prefix:
+            raise ValueError("idempotency_key_prefix must be non-empty")
+        if (
+            self.idempotency_backend == "redis"
+            and self.velocity_backend == "redis"
+            and self.idempotency_key_prefix == self.redis_key_prefix
+        ):
+            raise ValueError("idempotency_key_prefix must differ from redis_key_prefix")
+        if self.explain_mode not in EXPLAIN_MODES:
+            raise ValueError(f"explain_mode must be one of {sorted(EXPLAIN_MODES)}")
+        validate_keys("api_keys", self.api_keys)
+        validate_keys("label_api_keys", self.label_api_keys)
+        self._check_pin("model_sha256", "model_path")
+        self._check_pin("shadow_model_sha256", "shadow_model_path")
+
+    def _check_pin(self, pin_field: str, path_field: str) -> None:
+        pin = getattr(self, pin_field)
+        if pin is None:
+            return
+        if not getattr(self, path_field):
+            raise ValueError(f"{pin_field} requires {path_field}")
+        try:
+            normalized = normalize_sha256(pin)
+        except ValueError as exc:
+            raise ValueError(f"{pin_field}: {exc}") from None
+        object.__setattr__(self, pin_field, normalized)  # frozen dataclass
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -116,6 +194,7 @@ class Settings:
             velocity_window_steps=_int("FRE_VELOCITY_WINDOW_STEPS", 24),
             high_amount_threshold=_float("FRE_HIGH_AMOUNT_THRESHOLD", 200_000.0),
             max_batch_size=_int("FRE_MAX_BATCH_SIZE", 1000),
+            max_body_bytes=_int("FRE_MAX_BODY_BYTES", DEFAULT_MAX_BODY_BYTES),
             environment=os.getenv("FRE_ENVIRONMENT", "local"),
             velocity_backend=(os.getenv("FRE_VELOCITY_BACKEND") or "memory").strip().lower(),
             redis_url=os.getenv("FRE_REDIS_URL") or "redis://localhost:6379/0",
@@ -128,4 +207,13 @@ class Settings:
             label_pending_capacity=_int("FRE_LABEL_PENDING_CAPACITY", 100_000),
             label_window=_int("FRE_LABEL_WINDOW", 5000),
             feedback_log_path=os.getenv("FRE_FEEDBACK_LOG_PATH") or None,
+            idempotency_capacity=_int("FRE_IDEMPOTENCY_CAPACITY", 100_000),
+            idempotency_backend=(os.getenv("FRE_IDEMPOTENCY_BACKEND") or "memory").strip().lower(),
+            idempotency_ttl_seconds=_int("FRE_IDEMPOTENCY_TTL_SECONDS", 86_400),
+            idempotency_key_prefix=os.getenv("FRE_IDEMPOTENCY_KEY_PREFIX") or "fre:idempotency",
+            api_keys=parse_keys(os.getenv("FRE_API_KEYS")),
+            label_api_keys=parse_keys(os.getenv("FRE_LABEL_API_KEYS")),
+            model_sha256=os.getenv("FRE_MODEL_SHA256") or None,
+            shadow_model_sha256=os.getenv("FRE_SHADOW_MODEL_SHA256") or None,
+            explain_mode=(os.getenv("FRE_EXPLAIN_MODE") or "all").strip().lower(),
         )

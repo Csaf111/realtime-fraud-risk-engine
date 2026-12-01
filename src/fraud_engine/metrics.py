@@ -27,6 +27,27 @@ input, so a score shift can be traced to the input that moved. Its labels are th
 
 When an :class:`~fraud_engine.outcomes.OutcomeTracker` is attached, ``fre_label_*`` series
 report how served decisions fared once their delayed fraud labels arrived.
+
+When the in-memory :class:`~fraud_engine.state.VelocityStore` is attached,
+``fre_velocity_keys`` (live account keys) and ``fre_velocity_evicted_keys_total`` (idle keys
+dropped once their events left the window) show that velocity state stays bounded. The
+Redis backend is not polled here: counting its keys needs a ``SCAN``, which is too expensive
+to run on every scrape (its keys expire through ``ttl_seconds`` instead).
+
+When an idempotency store (:class:`~fraud_engine.idempotency.IdempotencyCache` or the
+shared :class:`~fraud_engine.idempotency_redis.RedisIdempotencyStore`) is attached,
+``fre_idempotent_replays_total`` counts retried ``transaction_id`` requests answered from the
+cache. Replays are *not* re-observed in the decision, score or drift series, so retries
+can't skew them.
+
+When API-key authentication is enabled (``FRE_API_KEYS`` / ``FRE_LABEL_API_KEYS``),
+``fre_auth_failures_total{scope, reason}`` counts rejected ``/v1`` requests. Keys are never
+exported.
+
+The API attaches an :class:`~fraud_engine.http_metrics.HttpMetrics`, which adds
+``fre_http_responses_total{route, status}`` and ``fre_http_request_duration_ms{route}`` for
+every HTTP response, including the ones rejected before a handler runs (see
+:mod:`fraud_engine.http_metrics`).
 """
 
 from __future__ import annotations
@@ -35,9 +56,13 @@ import threading
 from collections import Counter
 from collections.abc import Iterable
 
+from .auth import ApiKeyAuth
 from .drift import SCORE_BUCKETS, DriftMonitor
 from .feature_drift import FeatureDriftMonitor
+from .http_metrics import HttpMetrics
+from .idempotency import IdempotencyBackend
 from .outcomes import OutcomeTracker
+from .state import VelocityStore
 
 __all__ = ["SCORE_BUCKETS", "Metrics"]
 
@@ -50,8 +75,16 @@ class Metrics:
         drift: DriftMonitor | None = None,
         feature_drift: FeatureDriftMonitor | None = None,
         outcomes: OutcomeTracker | None = None,
+        velocity: VelocityStore | None = None,
+        idempotency: IdempotencyBackend | None = None,
+        auth: ApiKeyAuth | None = None,
+        http: HttpMetrics | None = None,
     ) -> None:
         self.drift = drift
+        self.http = http
+        self.auth = auth
+        self.idempotency = idempotency
+        self.velocity = velocity
         self.outcomes = outcomes
         self.feature_drift = feature_drift
         self._lock = threading.Lock()
@@ -184,7 +217,28 @@ class Metrics:
                 lines += self._render_shadow()
             if self.outcomes is not None and self.outcomes.enabled:
                 lines += self.outcomes.render()
+        if self.velocity is not None:
+            # Read outside the metrics lock: the store has its own lock.
+            lines += self._render_velocity(self.velocity)
+        if self.idempotency is not None:
+            lines += self.idempotency.render()
+        if self.auth is not None and self.auth.any_enabled:
+            lines += self.auth.render()
+        if self.http is not None:
+            lines += self.http.render()
         return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _render_velocity(store: VelocityStore) -> list[str]:
+        return [
+            "# HELP fre_velocity_keys Account keys held by the in-memory velocity store.",
+            "# TYPE fre_velocity_keys gauge",
+            f"fre_velocity_keys {len(store)}",
+            "# HELP fre_velocity_evicted_keys_total Idle velocity keys evicted after leaving "
+            "the window.",
+            "# TYPE fre_velocity_evicted_keys_total counter",
+            f"fre_velocity_evicted_keys_total {store.evicted_keys}",
+        ]
 
     def _render_shadow(self) -> list[str]:
         lines = [
