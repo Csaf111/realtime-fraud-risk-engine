@@ -7,9 +7,10 @@ each boundary and is deliberately not used for model fitting or tuning.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from math import isfinite
-from typing import Sequence
 
 
 @dataclass(frozen=True)
@@ -56,7 +57,7 @@ def chronological_holdout(
         raise ValueError("Cannot split an empty dataset")
     if any(isinstance(s, bool) or not isinstance(s, int) or s < 0 for s in steps):
         raise ValueError("Steps must be nonnegative integers")
-    if any(current < previous for previous, current in zip(steps, steps[1:])):
+    if any(current < previous for previous, current in pairwise(steps)):
         raise ValueError("Input must be ordered by nondecreasing step")
 
     distinct = sorted(set(steps))
@@ -69,6 +70,7 @@ def chronological_holdout(
     # Use elapsed step values for the embargo, not the number of records.
     # Exclude each boundary's adjacent time interval from BOTH partitions.
     boundaries = (distinct[train_end], distinct[validation_end])
+
     def embargoed(step: int) -> bool:
         # Zero disables the gap entirely; it must not silently drop boundary rows.
         return embargo_steps > 0 and any(

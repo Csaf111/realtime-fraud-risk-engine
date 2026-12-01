@@ -1,4 +1,5 @@
 """Regression tests for threshold-grouped average precision."""
+
 import pytest
 
 from fraud_engine.average_precision import average_precision
@@ -21,14 +22,17 @@ def test_partition_isolation():
     assert average_precision([0.99, 0.8, 0.1], [0, 1, 0], [1, 2]) == 1.0
 
 
-@pytest.mark.parametrize("scores,labels,indices", [
-    ([float("nan")], [1], [0]),
-    ([True], [1], [0]),
-    ([0.2], [2], [0]),
-    ([0.2], [1], [0, 0]),
-    ([0.2], [1], [1]),
-    ([0.2], [1], []),
-])
+@pytest.mark.parametrize(
+    "scores,labels,indices",
+    [
+        ([float("nan")], [1], [0]),
+        ([True], [1], [0]),
+        ([0.2], [2], [0]),
+        ([0.2], [1], [0, 0]),
+        ([0.2], [1], [1]),
+        ([0.2], [1], []),
+    ],
+)
 def test_reject_invalid_inputs(scores, labels, indices):
     with pytest.raises(ValueError):
         average_precision(scores, labels, indices)
