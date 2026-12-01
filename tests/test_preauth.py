@@ -1,4 +1,5 @@
 """Regression tests for the independent pre-authorisation feature contract."""
+
 import math
 
 import pytest
@@ -35,13 +36,16 @@ def test_post_event_fields_cannot_affect_features(txn):
     assert compute_preauth_features(modified) == baseline
 
 
-@pytest.mark.parametrize("field,value", [
-    ("amount", float("nan")),
-    ("amount", float("inf")),
-    ("available_balance", float("-inf")),
-    ("available_balance", -1.0),
-    ("amount", -1.0),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("amount", float("nan")),
+        ("amount", float("inf")),
+        ("available_balance", float("-inf")),
+        ("available_balance", -1.0),
+        ("amount", -1.0),
+    ],
+)
 def test_invalid_money_rejected(txn, field, value):
     txn[field] = value
     with pytest.raises(ValueError):

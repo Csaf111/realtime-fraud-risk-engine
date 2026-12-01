@@ -4,6 +4,7 @@ This module is intentionally independent of the legacy PaySim feature vector.
 A new model must be trained on this contract before it can be served; existing
 models must never silently receive a reordered or shortened feature vector.
 """
+
 from __future__ import annotations
 
 import math
@@ -31,9 +32,7 @@ PREAUTH_FEATURE_NAMES: tuple[str, ...] = (
 
 # Data available before an authorisation decision. In a real integration,
 # available balance must be fetched from an authoritative pre-debit ledger.
-PREAUTH_REQUIRED_FIELDS = frozenset(
-    {"step", "type", "amount", "nameDest", "available_balance"}
-)
+PREAUTH_REQUIRED_FIELDS = frozenset({"step", "type", "amount", "nameDest", "available_balance"})
 FORBIDDEN_POST_EVENT_FIELDS = frozenset(
     {"newbalanceOrig", "newbalanceDest", "isFraud", "isFlaggedFraud"}
 )
