@@ -8,8 +8,17 @@ from collections import Counter
 from pathlib import Path
 
 REQUIRED = (
-    "step", "type", "amount", "nameOrig", "oldbalanceOrg", "newbalanceOrig",
-    "nameDest", "oldbalanceDest", "newbalanceDest", "isFraud", "isFlaggedFraud",
+    "step",
+    "type",
+    "amount",
+    "nameOrig",
+    "oldbalanceOrg",
+    "newbalanceOrig",
+    "nameDest",
+    "oldbalanceDest",
+    "newbalanceDest",
+    "isFraud",
+    "isFlaggedFraud",
 )
 MONEY = ("amount", "oldbalanceOrg", "newbalanceOrig", "oldbalanceDest", "newbalanceDest")
 TYPES = frozenset({"CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER"})
@@ -75,15 +84,21 @@ def audit(path: str | Path) -> dict:
     if count == 0:
         raise ValueError("empty dataset")
     return {
-        "rows": count, "fraud_rows": fraud, "fraud_prevalence": fraud / count,
-        "flagged_rows": flagged, "min_step": first_step, "max_step": previous_step,
-        "distinct_steps": distinct_steps, "transactions_by_type": dict(sorted(by_type.items())),
+        "rows": count,
+        "fraud_rows": fraud,
+        "fraud_prevalence": fraud / count,
+        "flagged_rows": flagged,
+        "min_step": first_step,
+        "max_step": previous_step,
+        "distinct_steps": distinct_steps,
+        "transactions_by_type": dict(sorted(by_type.items())),
         "fraud_by_type": {kind: fraud_by_type[kind] for kind in sorted(TYPES)},
         "flagged_by_type": {kind: flagged_by_type[kind] for kind in sorted(TYPES)},
         "flagged_true_fraud": flagged_true_fraud,
         "flagged_false_positive": flagged - flagged_true_fraud,
         "unflagged_fraud": fraud - flagged_true_fraud,
-        "schema": "PaySim-v1", "status": "passed",
+        "schema": "PaySim-v1",
+        "status": "passed",
     }
 
 

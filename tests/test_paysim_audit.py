@@ -16,8 +16,15 @@ def write_rows(tmp_path, rows, headers=REQUIRED):
 
 def row(**overrides):
     item = dict.fromkeys(REQUIRED, "0")
-    item.update(step="1", type="TRANSFER", amount="42.50", nameOrig="C1",
-                nameDest="C2", isFraud="1", isFlaggedFraud="0")
+    item.update(
+        step="1",
+        type="TRANSFER",
+        amount="42.50",
+        nameOrig="C1",
+        nameDest="C2",
+        isFraud="1",
+        isFlaggedFraud="0",
+    )
     item.update(overrides)
     return item
 
@@ -30,11 +37,20 @@ def test_aggregate_report_excludes_identifiers(tmp_path):
     assert "C1" not in str(report)
 
 
-@pytest.mark.parametrize("overrides", [
-    {"step": "-1"}, {"step": "1.5"}, {"type": "UNKNOWN"},
-    {"amount": "-1"}, {"amount": "nan"}, {"amount": "inf"},
-    {"isFraud": "2"}, {"isFlaggedFraud": "yes"}, {"nameOrig": ""},
-])
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"step": "-1"},
+        {"step": "1.5"},
+        {"type": "UNKNOWN"},
+        {"amount": "-1"},
+        {"amount": "nan"},
+        {"amount": "inf"},
+        {"isFraud": "2"},
+        {"isFlaggedFraud": "yes"},
+        {"nameOrig": ""},
+    ],
+)
 def test_rejects_invalid_values(tmp_path, overrides):
     with pytest.raises(ValueError):
         audit(write_rows(tmp_path, [row(**overrides)]))
@@ -66,11 +82,18 @@ def test_rejects_extra_csv_fields(tmp_path):
 
 
 def test_distinct_steps_counts_runs_not_rows(tmp_path):
-    report = audit(write_rows(tmp_path, [
-        row(step="0", isFraud="0"), row(step="0"),
-        row(step="4", isFraud="0"), row(step="4", isFraud="0"),
-        row(step="100", isFraud="0"),
-    ]))
+    report = audit(
+        write_rows(
+            tmp_path,
+            [
+                row(step="0", isFraud="0"),
+                row(step="0"),
+                row(step="4", isFraud="0"),
+                row(step="4", isFraud="0"),
+                row(step="100", isFraud="0"),
+            ],
+        )
+    )
     assert report["rows"] == 5
     assert report["min_step"] == 0
     assert report["max_step"] == 100
@@ -84,12 +107,17 @@ def test_single_step_report(tmp_path):
 
 
 def test_flagged_vs_actual_fraud_confusion_counts(tmp_path):
-    report = audit(write_rows(tmp_path, [
-        row(step="1", type="TRANSFER", isFraud="1", isFlaggedFraud="1"),
-        row(step="1", type="TRANSFER", isFraud="0", isFlaggedFraud="1"),
-        row(step="2", type="CASH_OUT", isFraud="1", isFlaggedFraud="0"),
-        row(step="3", type="PAYMENT", isFraud="0", isFlaggedFraud="0"),
-    ]))
+    report = audit(
+        write_rows(
+            tmp_path,
+            [
+                row(step="1", type="TRANSFER", isFraud="1", isFlaggedFraud="1"),
+                row(step="1", type="TRANSFER", isFraud="0", isFlaggedFraud="1"),
+                row(step="2", type="CASH_OUT", isFraud="1", isFlaggedFraud="0"),
+                row(step="3", type="PAYMENT", isFraud="0", isFlaggedFraud="0"),
+            ],
+        )
+    )
     assert report["flagged_true_fraud"] == 1
     assert report["flagged_false_positive"] == 1
     assert report["unflagged_fraud"] == 1
@@ -103,5 +131,8 @@ def test_flagged_vs_actual_fraud_confusion_counts(tmp_path):
 
 def test_no_fraud_or_flags_has_zero_confusion_counts(tmp_path):
     report = audit(write_rows(tmp_path, [row(isFraud="0", isFlaggedFraud="0")]))
-    assert (report["flagged_true_fraud"], report["flagged_false_positive"],
-            report["unflagged_fraud"]) == (0, 0, 0)
+    assert (
+        report["flagged_true_fraud"],
+        report["flagged_false_positive"],
+        report["unflagged_fraud"],
+    ) == (0, 0, 0)
