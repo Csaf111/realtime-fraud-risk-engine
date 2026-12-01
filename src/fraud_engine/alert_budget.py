@@ -3,11 +3,12 @@
 This module is intentionally independent of training and threshold selection.
 Scores must be generated on an untouched future holdout before calling evaluate.
 """
+
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence
 
 
 @dataclass(frozen=True)

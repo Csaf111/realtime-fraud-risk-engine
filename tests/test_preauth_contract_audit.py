@@ -1,4 +1,5 @@
 """Tests for the pre-authorisation static contract audit."""
+
 from __future__ import annotations
 
 import importlib.util
@@ -16,9 +17,7 @@ def test_finds_literal_subscript_and_get() -> None:
     return txn["newbalanceOrig"] + txn.get("isFraud", 0)
 """
     findings = audit_module.inspect_source(source, "example.py")
-    assert [(f["line"], f["field"]) for f in findings] == [
-        (2, "isFraud"), (2, "newbalanceOrig")
-    ]
+    assert [(f["line"], f["field"]) for f in findings] == [(2, "isFraud"), (2, "newbalanceOrig")]
 
 
 def test_ignores_safe_fields_and_comments() -> None:
