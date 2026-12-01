@@ -1,8 +1,10 @@
 """Request correlation id on every HTTP response, as a pure ASGI middleware.
 
-The API echoes the caller's ``x-request-id`` (or generates a UUID4 when it is missing or
-empty) on every response, including ``401``, ``413`` and ``422`` produced by inner
-middleware or validation.
+The API echoes the caller's ``x-request-id`` on every response, including ``401``, ``413``
+and ``422`` produced by inner middleware or validation. The header is untrusted input, so
+only a short, printable token passes :func:`~fraud_engine.request_ids.safe_request_id`;
+anything missing, empty, oversized or malformed is replaced by a generated UUID4 (see
+``docs/request-correlation.md``).
 
 This used to be a ``@app.middleware("http")`` function. That decorator wraps the app in
 Starlette's ``BaseHTTPMiddleware``, which re-streams every response through an extra task
@@ -13,11 +15,12 @@ the per-request cost is one header lookup and one header write.
 
 from __future__ import annotations
 
-import uuid
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
 from starlette.datastructures import MutableHeaders
+
+from .request_ids import safe_request_id
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -41,7 +44,8 @@ def _incoming_id(scope: Scope) -> str | None:
 
 
 class RequestIdMiddleware:
-    """Set ``x-request-id`` on every HTTP response: the caller's id, or a new UUID4."""
+    """Set ``x-request-id`` on every HTTP response: the caller's id if it is a safe token,
+    otherwise a new UUID4."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -51,7 +55,7 @@ class RequestIdMiddleware:
             await self.app(scope, receive, send)
             return
 
-        rid = _incoming_id(scope) or str(uuid.uuid4())
+        rid = safe_request_id(_incoming_id(scope))
 
         async def send_with_id(message: Message) -> None:
             if message["type"] == "http.response.start":
