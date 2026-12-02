@@ -47,11 +47,15 @@ class PreAuthRule:
     predicate: RulePredicate
 
 
-def _high_risk_type(txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float) -> bool:
+def _high_risk_type(
+    txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float
+) -> bool:
     return txn.type in (TxnType.TRANSFER, TxnType.CASH_OUT)
 
 
-def _high_amount(txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float) -> bool:
+def _high_amount(
+    txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float
+) -> bool:
     return txn.amount >= threshold
 
 
@@ -71,7 +75,9 @@ def _near_total_depletion(
     )
 
 
-def _origin_velocity(txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float) -> bool:
+def _origin_velocity(
+    txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float
+) -> bool:
     return velocity.orig_txn_count >= 3
 
 
@@ -82,12 +88,42 @@ def _destination_velocity(
 
 
 PREAUTH_RULES: tuple[PreAuthRule, ...] = (
-    PreAuthRule("P001", "High-risk transaction type (TRANSFER / CASH_OUT)", 15, _high_risk_type),
-    PreAuthRule("P002", "Amount at or above the configured high-value threshold", 15, _high_amount),
-    PreAuthRule("P003", "Requested debit exceeds available origin balance", 30, _exceeds_available_balance),
-    PreAuthRule("P004", "Requested debit consumes at least 95% of available balance", 20, _near_total_depletion),
-    PreAuthRule("P005", "Origin has at least three prior transactions in the velocity window", 10, _origin_velocity),
-    PreAuthRule("P006", "Destination has at least five prior inbound transactions in the velocity window", 15, _destination_velocity),
+    PreAuthRule(
+        "P001",
+        "High-risk transaction type (TRANSFER / CASH_OUT)",
+        15,
+        _high_risk_type,
+    ),
+    PreAuthRule(
+        "P002",
+        "Amount at or above the configured high-value threshold",
+        15,
+        _high_amount,
+    ),
+    PreAuthRule(
+        "P003",
+        "Requested debit exceeds available origin balance",
+        30,
+        _exceeds_available_balance,
+    ),
+    PreAuthRule(
+        "P004",
+        "Requested debit consumes at least 95% of available balance",
+        20,
+        _near_total_depletion,
+    ),
+    PreAuthRule(
+        "P005",
+        "Origin has at least three prior transactions in the velocity window",
+        10,
+        _origin_velocity,
+    ),
+    PreAuthRule(
+        "P006",
+        "Destination has at least five prior inbound transactions in the velocity window",
+        15,
+        _destination_velocity,
+    ),
 )
 
 
