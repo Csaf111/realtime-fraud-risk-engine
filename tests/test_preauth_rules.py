@@ -223,3 +223,8 @@ def test_missing_transaction_id_and_disabled_cache_bypass_replay():
         second = client.post("/v2/score", json=payload)
         assert first.status_code == second.status_code == 200
         assert "x-idempotent-replay" not in second.headers
+
+
+def test_contract_rejects_empty_transaction_id():
+    with pytest.raises(ValidationError):
+        PreAuthTransaction.model_validate(transaction(transaction_id=""))
