@@ -248,5 +248,6 @@ def build_velocity_store(settings: Settings) -> VelocityBackend:
             settings.redis_url,
             window_steps=settings.velocity_window_steps,
             key_prefix=settings.redis_key_prefix,
+            atomic_mode=settings.redis_velocity_atomic,
         )
     return VelocityStore(settings.velocity_window_steps)
