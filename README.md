@@ -598,11 +598,15 @@ Full diagrams (system context, request sequence, training pipeline, scoring, CI/
 flowchart LR
     client["Payment service"] -- "POST /v1/score" --> api["FastAPI"]
     api --> eng["RiskEngine"]
-    eng --> st[("VelocityStore")]
+    eng --> st[("v1 VelocityStore")]
     eng --> rules["Rules R001–R008"]
-    eng --> lr["Logistic baseline<br/>(optional)"]
+    eng --> lr["v1 logistic / GBT model<br/>(optional)"]
+    client -- "POST /v2/score" --> api
+    api --> preauth["PreAuth rules v2<br/>P001–P006"]
+    preauth --> st2[("v2 namespaced velocity")]
     eng -- "score · decision · reasons" --> client
-    csv[("PaySim CSV")] --> pipe["Leakage-safe pipeline<br/>same feature code"] --> art[("baseline.json")] -.-> lr
+    preauth -- "heuristic score · decision · reasons" --> client
+    csv[("PaySim CSV")] --> pipe["Leakage-safe v1 pipeline"] --> art[("baseline.json")] -.-> lr
 ```
 
 ## Testing
