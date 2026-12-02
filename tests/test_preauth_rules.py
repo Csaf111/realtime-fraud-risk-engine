@@ -55,8 +55,8 @@ def test_contract_rejects_invalid_available_balance(balance):
 
 def test_rule_score_is_deterministic_and_explainable():
     txn = PreAuthTransaction.model_validate(transaction(amount=1_000, available_balance=1_000))
-    first = score_preauth(txn, VelocitySnapshot())
-    second = score_preauth(txn, VelocitySnapshot())
+    first = score_preauth(txn, VelocitySnapshot(), review_threshold=0.3)
+    second = score_preauth(txn, VelocitySnapshot(), review_threshold=0.3)
     assert first.risk_score == second.risk_score == 0.35
     assert first.decision == Decision.REVIEW
     assert [hit.code for hit in first.rule_hits] == ["P001", "P004"]
@@ -107,7 +107,7 @@ def test_v2_idempotency_replays_without_recording_velocity_again():
         assert conflict.status_code == 409
         assert "different payload" in conflict.json()["detail"]
         metrics = client.get("/metrics").text
-        assert 'fre_requests_total{endpoint="score_v2"} 4' in metrics
+        assert 'fre_requests_total{endpoint="score_v2"} 3' in metrics
         assert "fre_idempotent_replays_total 1" in metrics
         assert "fre_idempotency_conflicts_total 1" in metrics
 
@@ -158,10 +158,68 @@ def test_v2_results_do_not_enter_v1_decision_metrics():
         assert 'fre_http_responses_total{route="/v2/score",status="200"} 1' in metrics
 
 
-def test_v2_rulebook_endpoint(client=None):
+def test_v2_rulebook_endpoint():
     with TestClient(create_app()) as test_client:
         response = test_client.get("/v2/rules")
         assert response.status_code == 200
         assert [rule["code"] for rule in response.json()] == [
             "P001", "P002", "P003", "P004", "P005", "P006"
         ]
+
+
+def test_high_value_overspend_and_depletion_rules():
+    txn = PreAuthTransaction.model_validate(
+        transaction(amount=250_001, available_balance=100)
+    )
+    result = score_preauth(
+        txn,
+        VelocitySnapshot(),
+        review_threshold=0.3,
+        block_threshold=0.7,
+        high_amount_threshold=200_000,
+    )
+    assert {hit.code for hit in result.rule_hits} >= {"P001", "P002", "P003", "P004"}
+    assert result.decision == Decision.BLOCK
+
+
+def test_cash_in_is_not_treated_as_a_debit():
+    txn = PreAuthTransaction.model_validate(
+        transaction(type="CASH_IN", amount=1_000, available_balance=0)
+    )
+    result = score_preauth(txn, VelocitySnapshot())
+    assert "P003" not in {hit.code for hit in result.rule_hits}
+    assert "P004" not in {hit.code for hit in result.rule_hits}
+
+
+def test_destination_velocity_uses_prior_inbound_events():
+    txn = PreAuthTransaction.model_validate(transaction(type="PAYMENT"))
+    result = score_preauth(txn, VelocitySnapshot(dest_inbound_count=5))
+    assert "P006" in {hit.code for hit in result.rule_hits}
+
+
+def test_invalid_scoring_thresholds_are_rejected():
+    txn = PreAuthTransaction.model_validate(transaction())
+    with pytest.raises(ValueError, match="thresholds"):
+        score_preauth(txn, VelocitySnapshot(), review_threshold=0.9, block_threshold=0.8)
+    with pytest.raises(ValueError, match="high_amount_threshold"):
+        score_preauth(txn, VelocitySnapshot(), high_amount_threshold=float("nan"))
+
+
+def test_missing_transaction_id_and_disabled_cache_bypass_replay():
+    payload = transaction()
+    payload.pop("transaction_id")
+    app = create_app(Settings())
+    with TestClient(app) as client:
+        first = client.post("/v2/score", json=payload)
+        second = client.post("/v2/score", json=payload)
+        assert first.status_code == second.status_code == 200
+        assert "x-idempotent-replay" not in second.headers
+        assert app.state.engine.store.snapshot("v2:C1", "v2:C2", 10).orig_txn_count == 2
+
+    app = create_app(Settings(idempotency_capacity=0))
+    with TestClient(app) as client:
+        payload["transaction_id"] = "no-cache"
+        first = client.post("/v2/score", json=payload)
+        second = client.post("/v2/score", json=payload)
+        assert first.status_code == second.status_code == 200
+        assert "x-idempotent-replay" not in second.headers
