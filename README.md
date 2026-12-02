@@ -766,7 +766,8 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Atomic velocity read-then-write (`snapshot_and_record`): concurrent bursts on one account can't share a stale snapshot (in-memory lock; Redis Lua script by default, or `WATCH`/`MULTI` with bounded retries)
 - [x] Shared idempotency across replicas: Redis `SET NX` claims with a lease, compare-and-set completion, TTL retention (`FRE_IDEMPOTENCY_BACKEND=redis`, `fre_idempotency_lease_lost_total`)
 - [x] Dependency-aware readiness: `/ready` pings the Redis velocity / idempotency backends and returns `503 not_ready` while one is unreachable (no secrets in the probe body)
-- [x] Optional API-key authentication before body parsing for v1 and v2 scoring, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)\n- [x] Isolated pre-authorisation v2 rules endpoint with strict request schema, separate velocity/idempotency namespaces and a published rulebook (`POST /v2/score`, `GET /v2/rules`)
+- [x] Optional API-key authentication before body parsing for v1 and v2 scoring, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
+- [x] Isolated pre-authorisation v2 rules endpoint with strict request schema, separate velocity/idempotency namespaces and a published rulebook (`POST /v2/score`, `GET /v2/rules`)
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
 - [ ] Latency
