@@ -78,12 +78,14 @@ Interactive docs live at `/docs` (Swagger) and `/redoc`.
 | `POST` | `/v1/score` | Score one transaction |
 | `POST` | `/v1/score/batch` | Score up to `FRE_MAX_BATCH_SIZE` transactions **in order** |
 | `POST` | `/v1/labels` | Report delayed fraud labels for scored transactions (monitoring only) |
-| `GET` | `/v1/rules` | The rulebook (code, description, points) |
+| `GET` | `/v1/rules` | The retrospective v1 rulebook |
+| `POST` | `/v2/score` | Pre-authorisation rules-only scoring under a separate request contract |
+| `GET` | `/v2/rules` | The pre-authorisation rulebook (P001–P006) |
 | `GET` | `/health` | Liveness |
 | `GET` | `/ready` | Readiness + mode (`rules-only` / `rules+model`) + model version; pings Redis backends and returns `503` if one is unreachable |
 | `GET` | `/metrics` | Prometheus-format counters, latency histogram, per-rule hits, score histogram |
 
-Every response carries an `x-request-id` header. The API echoes yours or generates one.
+The separate [pre-authorisation v2 contract](docs/preauthorisation-v2.md) accepts only initiation-time facts and prior velocity; it rejects post-event balances and labels. It is rules-only, uses isolated velocity/idempotency namespaces, and is not a calibrated fraud probability.\n\nEvery response carries an `x-request-id` header. The API echoes yours or generates one.
 
 **API-key authentication (optional).** Set `FRE_API_KEYS` (comma-separated, so keys can be
 rotated with an overlap) and every `/v1/*` path requires `Authorization: Bearer <key>` or
@@ -614,7 +616,7 @@ make lint typecheck
 | `test_rules_floor.py` | Rules floor: blend maths, monotonicity, confident-wrong model cannot approve rule-flagged fraud, shadow and training parity |
 | `test_preprocessing.py` | **Leakage tests**: label independence, future invariance, online/offline parity, split gap, forbidden columns |
 | `test_train.py` | End-to-end training (logistic and `--model gbt`) on synthetic data, CLI, export parity gate |
-| `test_api.py` | All endpoints, validation, label rejection, batch limits, metrics |
+| `test_api.py` | v1 endpoints, validation, label rejection, batch limits, metrics |\n| `test_preauth_rules.py` | v2 contract rejection, rule scoring, API-key scope, idempotency and v1/v2 state isolation |
 | `test_metrics.py` | Rule-hit counters, cumulative score histogram, no identifiers in labels |
 | `test_thresholds.py` | Alert-budget threshold selection: ties, saturation, ordering, test-window evaluation |
 | `test_drift.py` | PSI maths, score reference round-trip and validation, rolling window, `/metrics` export, label-independent reference from the training window |
@@ -688,7 +690,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_IDEMPOTENCY_BACKEND` | `memory` | `memory` (per replica) or `redis` (shared across replicas via `FRE_REDIS_URL`; needs the `redis` extra) |
 | `FRE_IDEMPOTENCY_TTL_SECONDS` | `86400` | How long the `redis` backend keeps a completed result for replay |
 | `FRE_IDEMPOTENCY_KEY_PREFIX` | `fre:idempotency` | Namespace for idempotency keys in Redis (must differ from `FRE_REDIS_KEY_PREFIX`) |
-| `FRE_API_KEYS` | unset | Comma-separated API keys required on `/v1/*` (Bearer or `x-api-key`; 16-256 chars). Unset leaves scoring open |
+| `FRE_API_KEYS` | unset | Comma-separated API keys required on `/v1/*` and `/v2/*` (Bearer or `x-api-key`; 16-256 chars). Unset leaves scoring open |
 | `FRE_LABEL_API_KEYS` | unset | Separate keys for `POST /v1/labels`; unset falls back to `FRE_API_KEYS` |
 | `PORT` | `8000` | Container listen port |
 
@@ -705,7 +707,7 @@ are in [docs/cicd.md](docs/cicd.md).
 │   ├── state_redis.py     Redis-backed VelocityStore (optional extra)
 │   ├── idempotency.py     Per-transaction_id replay cache + backend factory
 │   ├── idempotency_redis.py  Shared Redis idempotency store (optional extra)
-│   ├── rules.py           Rulebook R001–R008
+│   ├── rules.py           Retrospective rulebook R001–R008\n│   ├── preauth_rules.py   Decision-time v2 rulebook P001–P006
 │   ├── model.py           Pure-Python logistic baseline + exact explanations
 │   ├── trees.py           Pure-Python gradient-boosted trees + exact TreeSHAP
 │   ├── artifacts.py       Model artifact loader (dispatch on model_type)
