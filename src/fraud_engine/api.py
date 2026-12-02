@@ -118,7 +118,7 @@ def _score_preauth_served(
     cannot contaminate pre-authorisation velocity or collide with a v2 transaction id.
     """
     txn_id = txn.transaction_id
-    cache_key = f"v2:{txn_id}" if txn_id else None
+    cache_key = f"v2:{txn_id}"
 
     def score_once() -> RiskResult:
         velocity = snapshot_and_record(
@@ -136,8 +136,11 @@ def _score_preauth_served(
             high_amount_threshold=settings.high_amount_threshold,
         )
 
-    if cache is None or cache_key is None:
-        return score_once(), False
+    if cache is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Idempotency is required for /v2/score; configure a non-zero idempotency capacity",
+        )
 
     try:
         lookup = cache.claim(cache_key, fingerprint(txn.model_dump(mode="json")))
