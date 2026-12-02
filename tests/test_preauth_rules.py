@@ -66,7 +66,12 @@ def test_rule_score_is_deterministic_and_explainable():
 
 def test_rulebook_matches_stable_reason_codes():
     assert [rule["code"] for rule in preauth_rulebook()] == [
-        "P001", "P002", "P003", "P004", "P005", "P006"
+        "P001",
+        "P002",
+        "P003",
+        "P004",
+        "P005",
+        "P006",
     ]
 
 
@@ -140,12 +145,18 @@ def test_v2_uses_scoring_keys_not_label_only_keys():
     app = create_app(Settings(api_keys=(score_key,), label_api_keys=(label_key,)))
     with TestClient(app) as client:
         assert client.post("/v2/score", json=transaction()).status_code == 401
-        assert client.post(
-            "/v2/score", json=transaction(), headers={"x-api-key": label_key}
-        ).status_code == 401
-        assert client.post(
-            "/v2/score", json=transaction(), headers={"x-api-key": score_key}
-        ).status_code == 200
+        assert (
+            client.post(
+                "/v2/score", json=transaction(), headers={"x-api-key": label_key}
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/v2/score", json=transaction(), headers={"x-api-key": score_key}
+            ).status_code
+            == 200
+        )
 
 
 def test_v2_results_do_not_enter_v1_decision_metrics():
@@ -163,7 +174,12 @@ def test_v2_rulebook_endpoint():
         response = test_client.get("/v2/rules")
         assert response.status_code == 200
         assert [rule["code"] for rule in response.json()] == [
-            "P001", "P002", "P003", "P004", "P005", "P006"
+            "P001",
+            "P002",
+            "P003",
+            "P004",
+            "P005",
+            "P006",
         ]
 
 
@@ -205,26 +221,22 @@ def test_invalid_scoring_thresholds_are_rejected():
         score_preauth(txn, VelocitySnapshot(), high_amount_threshold=float("nan"))
 
 
-def test_missing_transaction_id_and_disabled_cache_bypass_replay():
-    payload = transaction()
-    payload.pop("transaction_id")
-    app = create_app(Settings())
-    with TestClient(app) as client:
-        first = client.post("/v2/score", json=payload)
-        second = client.post("/v2/score", json=payload)
-        assert first.status_code == second.status_code == 200
-        assert "x-idempotent-replay" not in second.headers
-        assert app.state.engine.store.snapshot("v2:C1", "v2:C2", 10).orig_txn_count == 2
-
+def test_v2_requires_idempotency_backend_and_does_not_record_when_disabled():
     app = create_app(Settings(idempotency_capacity=0))
     with TestClient(app) as client:
-        payload["transaction_id"] = "no-cache"
-        first = client.post("/v2/score", json=payload)
-        second = client.post("/v2/score", json=payload)
-        assert first.status_code == second.status_code == 200
-        assert "x-idempotent-replay" not in second.headers
+        response = client.post("/v2/score", json=transaction())
+        assert response.status_code == 503
+        snapshot = app.state.engine.store.snapshot("v2:C1", "v2:C2", 10)
+        assert snapshot.orig_txn_count == 0
 
 
 def test_contract_rejects_empty_transaction_id():
     with pytest.raises(ValidationError):
         PreAuthTransaction.model_validate(transaction(transaction_id=""))
+
+
+def test_contract_requires_transaction_id():
+    payload = transaction()
+    payload.pop("transaction_id")
+    with pytest.raises(ValidationError):
+        PreAuthTransaction.model_validate(payload)
