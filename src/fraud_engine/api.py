@@ -106,7 +106,6 @@ def _score_served(
     return scored.result, False
 
 
-
 def _score_preauth_served(
     eng: RiskEngine,
     cache: IdempotencyBackend | None,
@@ -165,6 +164,7 @@ def _score_preauth_served(
         raise
     cache.complete(cache_key, result)
     return result, False
+
 
 def _check_batch_ids(transactions: list[Transaction]) -> None:
     """Reject a batch that reuses one ``transaction_id`` for different payloads, before any
