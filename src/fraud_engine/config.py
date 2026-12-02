@@ -22,6 +22,8 @@ def _int(name: str, default: int) -> int:
 
 VELOCITY_BACKENDS = frozenset({"memory", "redis"})
 IDEMPOTENCY_BACKENDS = frozenset({"memory", "redis"})
+REDIS_VELOCITY_ATOMIC_MODES = frozenset({"lua", "watch"})
+EXPLAIN_MODES = frozenset({"all", "flagged"})
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,10 @@ class Settings:
             replicas; requires the ``redis`` extra).
         redis_url: connection URL used when ``velocity_backend == "redis"``.
         redis_key_prefix: namespace for velocity keys in Redis.
+        redis_velocity_atomic: how the ``redis`` velocity backend makes read-then-write
+            atomic: ``lua`` (default; one server-side script call per event, no retries)
+            or ``watch`` (optimistic ``WATCH``/``MULTI`` with bounded retries, for servers
+            where Lua scripting is disabled).
         score_reference_path: optional training-time score reference (JSON) for drift
             monitoring. When set, ``/metrics`` exports ``fre_score_psi``.
         feature_reference_path: optional training-time per-feature reference (JSON).
@@ -83,6 +89,12 @@ class Settings:
             engine refuses to start if the artifact's digest differs (see
             :mod:`fraud_engine.artifacts`). Stored lower-cased without a ``sha256:`` prefix.
         shadow_model_sha256: the same pin for ``shadow_model_path``.
+        explain_mode: when model explanations (``top_features`` and the ``MODEL:``
+            reasons) are computed. ``all`` (default) explains every scored transaction.
+            ``flagged`` explains only ``REVIEW`` / ``BLOCK`` decisions: approvals get the
+            identical score and decision with an empty ``top_features``. With a
+            gradient-boosted model, TreeSHAP is >99% of engine time, so ``flagged`` makes
+            approvals roughly 100x cheaper to score.
     """
 
     review_threshold: float = 0.5
@@ -98,6 +110,7 @@ class Settings:
     velocity_backend: str = "memory"
     redis_url: str = "redis://localhost:6379/0"
     redis_key_prefix: str = "fre:velocity"
+    redis_velocity_atomic: str = "lua"
     score_reference_path: str | None = None
     feature_reference_path: str | None = None
     drift_window: int = 5000
@@ -114,6 +127,7 @@ class Settings:
     label_api_keys: tuple[str, ...] = field(default=(), repr=False)
     model_sha256: str | None = None
     shadow_model_sha256: str | None = None
+    explain_mode: str = "all"
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.review_threshold <= self.block_threshold <= 1.0:
@@ -132,6 +146,10 @@ class Settings:
             raise ValueError(f"velocity_backend must be one of {sorted(VELOCITY_BACKENDS)}")
         if not self.redis_key_prefix:
             raise ValueError("redis_key_prefix must be non-empty")
+        if self.redis_velocity_atomic not in REDIS_VELOCITY_ATOMIC_MODES:
+            raise ValueError(
+                f"redis_velocity_atomic must be one of {sorted(REDIS_VELOCITY_ATOMIC_MODES)}"
+            )
         if self.drift_window < 1:
             raise ValueError("drift_window must be >= 1")
         if not 1 <= self.drift_min_samples <= self.drift_window:
@@ -156,6 +174,8 @@ class Settings:
             and self.idempotency_key_prefix == self.redis_key_prefix
         ):
             raise ValueError("idempotency_key_prefix must differ from redis_key_prefix")
+        if self.explain_mode not in EXPLAIN_MODES:
+            raise ValueError(f"explain_mode must be one of {sorted(EXPLAIN_MODES)}")
         validate_keys("api_keys", self.api_keys)
         validate_keys("label_api_keys", self.label_api_keys)
         self._check_pin("model_sha256", "model_path")
@@ -189,6 +209,7 @@ class Settings:
             velocity_backend=(os.getenv("FRE_VELOCITY_BACKEND") or "memory").strip().lower(),
             redis_url=os.getenv("FRE_REDIS_URL") or "redis://localhost:6379/0",
             redis_key_prefix=os.getenv("FRE_REDIS_KEY_PREFIX") or "fre:velocity",
+            redis_velocity_atomic=(os.getenv("FRE_REDIS_VELOCITY_ATOMIC") or "lua").strip().lower(),
             score_reference_path=os.getenv("FRE_SCORE_REFERENCE_PATH") or None,
             feature_reference_path=os.getenv("FRE_FEATURE_REFERENCE_PATH") or None,
             drift_window=_int("FRE_DRIFT_WINDOW", 5000),
@@ -205,4 +226,5 @@ class Settings:
             label_api_keys=parse_keys(os.getenv("FRE_LABEL_API_KEYS")),
             model_sha256=os.getenv("FRE_MODEL_SHA256") or None,
             shadow_model_sha256=os.getenv("FRE_SHADOW_MODEL_SHA256") or None,
+            explain_mode=(os.getenv("FRE_EXPLAIN_MODE") or "all").strip().lower(),
         )

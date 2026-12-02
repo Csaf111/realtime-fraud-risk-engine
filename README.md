@@ -386,7 +386,9 @@ the labels. Sending `isFraud` or `isFlaggedFraud` returns **422**.
 ```
 
 With a model loaded, `model_score` is filled in and `top_features` lists the features that
-pushed risk up, each with its exact log-odds contribution.
+pushed risk up, each with its exact log-odds contribution. With `FRE_EXPLAIN_MODE=flagged`,
+`top_features` (and the `MODEL:` reasons) are only computed for `REVIEW` / `BLOCK`
+decisions; an `APPROVE` returns the same score and decision with `top_features: []`.
 
 ## How scoring works
 
@@ -439,9 +441,14 @@ FRE_VELOCITY_BACKEND=redis FRE_REDIS_URL=redis://localhost:6379/0 make run
 `RedisVelocityStore` implements the same `VelocityBackend` interface and window semantics
 as the in-memory store; a parity test replays a random step-ordered stream through both
 and requires identical snapshots. Serving reads and writes velocity in one atomic
-`snapshot_and_record` step: a single lock in memory, an optimistic `WATCH`/`MULTI`
-transaction in Redis (retried on conflict, `VelocityContentionError` after
-`max_atomic_retries`). A burst of concurrent transactions on the *same account*, even
+`snapshot_and_record` step: a single lock in memory; in Redis, by default one server-side
+Lua script call (`EVALSHA`) that reads the window, increments the sequence and writes the
+event without any other command interleaving, so each event costs one round trip and never
+retries, however hot the account. `FRE_REDIS_VELOCITY_ATOMIC=watch` selects the previous
+optimistic `WATCH`/`MULTI` transaction instead (for servers with scripting disabled;
+retried on conflict, `VelocityContentionError` after `max_atomic_retries`). Both modes write
+identical members, so replicas on different modes can share keys during a rolling deploy;
+the orig, dest and sequence keys must live on one Redis node (no cross-slot Cluster). A burst of concurrent transactions on the *same account*, even
 across replicas, is therefore serialised: the k-th event sees the k-1 before it instead of
 all of them reading the same stale count and slipping under the velocity rules. Events in
 the same step still have no defined order between them; partition traffic by account if
@@ -541,7 +548,9 @@ scikit-learn's log-odds on the test window. The API needs no new dependencies:
   the cover-weighted training average.
 - `model_version` reads `rules-v…+gbt-<version>` (logistic: `+lr-<version>`).
 - Cost is O(trees × leaves × depth²) per request: about 4 ms for 100 depth-3 trees on a
-  laptop, so keep ensembles small or raise latency budgets accordingly.
+  laptop, so keep ensembles small or raise latency budgets accordingly. Almost all of that
+  is TreeSHAP (prediction alone is ~0.02 ms), so `FRE_EXPLAIN_MODE=flagged` skips it for
+  approvals: same scores and decisions, explanations only where an analyst will read them.
 
 Artifacts are validated on load (finite values, child indices that can only point
 forward, child covers summing to the parent's, depth ≤ 32) — see
@@ -655,6 +664,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_MODEL_PATH` | unset | Path to a model artifact (logistic or gradient-boosted trees). Unset means rules-only |
 | `FRE_MODEL_WEIGHT` | `0.6` | Blend weight of the model vs rules |
 | `FRE_RULES_FLOOR` | `0` | Rules as a hard floor under the blend: `risk ≥ floor × rules_score` (0-1) |
+| `FRE_EXPLAIN_MODE` | `all` | `all`: model explanations on every response. `flagged`: only on `REVIEW` / `BLOCK` (scores and decisions unchanged; much cheaper with a GBT model) |
 | `FRE_VELOCITY_WINDOW_STEPS` | `24` | Velocity look-back (PaySim steps = hours) |
 | `FRE_HIGH_AMOUNT_THRESHOLD` | `200000` | R003 threshold |
 | `FRE_MAX_BATCH_SIZE` | `1000` | Batch endpoint limit |
@@ -663,6 +673,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_VELOCITY_BACKEND` | `memory` | `memory` (per process) or `redis` (shared across replicas; needs the `redis` extra) |
 | `FRE_REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL for the `redis` backend |
 | `FRE_REDIS_KEY_PREFIX` | `fre:velocity` | Namespace for velocity keys in Redis |
+| `FRE_REDIS_VELOCITY_ATOMIC` | `lua` | Atomic velocity read-then-write in Redis: `lua` (one script call per event, no retries) or `watch` (`WATCH`/`MULTI` with bounded retries, for servers with scripting disabled) |
 | `FRE_SCORE_REFERENCE_PATH` | unset | Training score reference; enables `fre_score_psi` |
 | `FRE_FEATURE_REFERENCE_PATH` | unset | Training per-feature reference; enables `fre_feature_psi` |
 | `FRE_DRIFT_WINDOW` | `5000` | Live scores / feature vectors in the rolling PSI windows |
@@ -736,12 +747,16 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Request body size limit enforced before JSON parsing (`FRE_MAX_BODY_BYTES`, `413` / `400`)
 - [x] Bounded in-memory velocity state: idle account keys evicted once outside the window, snapshot-exact (`fre_velocity_keys`, `fre_velocity_evicted_keys_total`)
 - [x] Idempotent scoring per `transaction_id`: retries replay the original result without re-recording velocity; reused id + different payload → `409` (`FRE_IDEMPOTENCY_CAPACITY`, `fre_idempotent_replays_total`)
-- [x] Atomic velocity read-then-write (`snapshot_and_record`): concurrent bursts on one account can't share a stale snapshot (in-memory lock; Redis `WATCH`/`MULTI` with bounded retries)
+- [x] Atomic velocity read-then-write (`snapshot_and_record`): concurrent bursts on one account can't share a stale snapshot (in-memory lock; Redis Lua script by default, or `WATCH`/`MULTI` with bounded retries)
 - [x] Shared idempotency across replicas: Redis `SET NX` claims with a lease, compare-and-set completion, TTL retention (`FRE_IDEMPOTENCY_BACKEND=redis`, `fre_idempotency_lease_lost_total`)
 - [x] Dependency-aware readiness: `/ready` pings the Redis velocity / idempotency backends and returns `503 not_ready` while one is unreachable (no secrets in the probe body)
 - [x] Optional API-key authentication before body parsing, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
+- [ ] Latency
+  - [x] Pure ASGI request-id middleware (drops `BaseHTTPMiddleware` from the hot path) and explanations only for flagged decisions (`FRE_EXPLAIN_MODE=flagged`)
+  - [ ] Async `/v1/score` for in-memory state (async Redis clients for the shared backends)
+  - [x] Single-round-trip Redis velocity update (Lua script instead of `WATCH`/`MULTI` retries; `FRE_REDIS_VELOCITY_ATOMIC=lua|watch`)
 
 ## Acknowledgements
 

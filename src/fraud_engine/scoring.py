@@ -173,11 +173,19 @@ class RiskEngine:
         model_score: float | None = None
         top: list[FeatureContribution] = []
         if self.model is not None:
-            model_score, contribs = self.model.explain(features)
-            top = [FeatureContribution(feature=f, value=v, contribution=c) for f, v, c in contribs]
             weight, floor = self.settings.model_weight, self.settings.rules_floor
+            contribs: list[tuple[str, float, float]] = []
+            if self.settings.explain_mode == "all":
+                model_score, contribs = self.model.explain(features)
+            else:
+                # "flagged": the score never depends on the explanation, so pay for the
+                # (possibly expensive, e.g. TreeSHAP) attribution only on flagged decisions.
+                model_score = self.model.predict_proba(features)
             risk = blend_risk(model_score, rules_score, weight, floor)
             floored = rules_floor_binds(model_score, rules_score, weight, floor)
+            if self.settings.explain_mode == "flagged" and self.decide(risk) != Decision.APPROVE:
+                _, contribs = self.model.explain(features)
+            top = [FeatureContribution(feature=f, value=v, contribution=c) for f, v, c in contribs]
         else:
             risk = round(min(max(rules_score, 0.0), 1.0), 6)
             floored = False

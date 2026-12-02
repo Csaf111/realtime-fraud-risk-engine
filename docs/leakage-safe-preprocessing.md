@@ -61,7 +61,7 @@ that blocks it. Each control is enforced in code and covered by a test.
   `(step - window, step]` filter and is parity-tested against the in-memory store, so
   offline (training replay, always in-memory) and online features stay identical.
   Serving and offline replay both call `snapshot_and_record`, which reads the window and
-  records the event atomically (lock in memory, `WATCH`/`MULTI` in Redis), so concurrent
+  records the event atomically (lock in memory; one Lua script call, or `WATCH`/`MULTI`, in Redis), so concurrent
   requests for the same account are serialised and each sees every event committed before
   it. Requests in the same step have no defined order between them; partition by account
   if strict ordering matters.

@@ -135,8 +135,9 @@ def _redis(server, **kwargs) -> RedisVelocityStore:
     return RedisVelocityStore(fakeredis.FakeRedis(server=server), window_steps=24, **kwargs)
 
 
-def test_redis_matches_in_memory(server):
-    redis_store, mem = _redis(server), VelocityStore(window_steps=24)
+@pytest.mark.parametrize("mode", ["lua", "watch"])
+def test_redis_matches_in_memory(server, mode):
+    redis_store, mem = _redis(server, atomic_mode=mode), VelocityStore(window_steps=24)
     events = [("A", "M", 1, 10.0), ("A", "M", 2, 5.5), ("B", "M", 30, 7.0), ("A", "M", 30, 1.0)]
     for orig, dest, step, amount in events:
         assert redis_store.snapshot_and_record(orig, dest, step, amount) == mem.snapshot_and_record(
@@ -145,9 +146,10 @@ def test_redis_matches_in_memory(server):
     assert redis_store.contention_retries == 0
 
 
-def test_redis_burst_across_replicas_is_serialised(server):
+@pytest.mark.parametrize("mode", ["lua", "watch"])
+def test_redis_burst_across_replicas_is_serialised(server, mode):
     # One store (and client) per "replica", all sharing the same Redis server.
-    replicas = [_redis(server, max_atomic_retries=10_000) for _ in range(N)]
+    replicas = [_redis(server, max_atomic_retries=10_000, atomic_mode=mode) for _ in range(N)]
     counts = _burst(
         lambda i: replicas[i].snapshot_and_record("ACC", f"D{i}", 7, 1.0).orig_txn_count
     )
@@ -179,7 +181,7 @@ def _interfere(store: RedisVelocityStore, server, times: int) -> list[int]:
 
 
 def test_redis_retries_on_concurrent_write_and_sees_it(server):
-    store = _redis(server)
+    store = _redis(server, atomic_mode="watch")
     hits = _interfere(store, server, times=2)
     snap = store.snapshot_and_record("A", "B", 1, 5.0)
     assert hits[0] == 2
@@ -191,7 +193,7 @@ def test_redis_retries_on_concurrent_write_and_sees_it(server):
 
 
 def test_redis_gives_up_after_max_retries(server):
-    store = _redis(server, max_atomic_retries=3)
+    store = _redis(server, max_atomic_retries=3, atomic_mode="watch")
     _interfere(store, server, times=100)
     with pytest.raises(VelocityContentionError):
         store.snapshot_and_record("A", "B", 1, 5.0)
