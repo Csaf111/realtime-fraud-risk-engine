@@ -47,15 +47,11 @@ class PreAuthRule:
     predicate: RulePredicate
 
 
-def _high_risk_type(
-    txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float
-) -> bool:
+def _high_risk_type(txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float) -> bool:
     return txn.type in (TxnType.TRANSFER, TxnType.CASH_OUT)
 
 
-def _high_amount(
-    txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float
-) -> bool:
+def _high_amount(txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float) -> bool:
     return txn.amount >= threshold
 
 
@@ -75,9 +71,7 @@ def _near_total_depletion(
     )
 
 
-def _origin_velocity(
-    txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float
-) -> bool:
+def _origin_velocity(txn: PreAuthTransaction, velocity: VelocitySnapshot, threshold: float) -> bool:
     return velocity.orig_txn_count >= 3
 
 
