@@ -7,7 +7,7 @@
 feature vector. This prevents a retrospective PaySim model from being
 silently applied to an authorisation decision.
 
-Example request:
+A non-empty `transaction_id` is required. It is the idempotency key for the payment attempt.\n\nExample request:
 
 ```json
 {
@@ -58,20 +58,36 @@ The complete rulebook is available from `GET /v2/rules`.
   snapshot-and-record backend as v1.
 - v2 account keys are prefixed with `v2:`. Retrospective v1 requests therefore
   cannot inflate or otherwise alter v2 velocity windows.
-- Requests with `transaction_id` use the existing memory or Redis idempotency
-  backend. The cache key is namespaced as `v2:<transaction_id>`, so identical
-  identifiers in v1 and v2 do not collide.
+- Every request requires `transaction_id` and uses the existing memory or Redis
+  idempotency backend. The cache key is namespaced as `v2:<transaction_id>`, so
+  identical identifiers in v1 and v2 do not collide.
 - A same-id/same-payload retry returns the original response and
   `x-idempotent-replay: true` without recording velocity again. A reused id
   with a different payload returns `409`; a concurrent in-flight duplicate
   waits and can return `503` with `Retry-After: 1`.
-- If idempotency is disabled with `FRE_IDEMPOTENCY_CAPACITY=0`, or no
-  transaction id is supplied, requests are scored without replay protection.
+- If idempotency is disabled with `FRE_IDEMPOTENCY_CAPACITY=0`, v2 returns
+  `503` and does not record velocity. It never silently falls back to
+  non-idempotent scoring.
 
 The velocity namespace is process-local with the memory backend and shared
 across replicas with Redis. A production integration must preserve ordering
 for each account and must not assume that atomic velocity storage makes the
 external ledger balance read atomic with the risk decision.
+
+## Security and data handling
+
+- Use opaque, pseudonymous account tokens for `nameOrig` and `nameDest`;
+  never send customer names, card numbers or raw bank-account identifiers.
+  These values become velocity-store keys.
+- Use a high-entropy `transaction_id` that is unique per payment attempt.
+  Do not encode customer data in it. The idempotency cache retains the result
+  according to its configured capacity/TTL.
+- Terminate TLS at a trusted gateway, keep API keys in a secret manager, rotate
+  keys with overlap, and apply network-level rate limits and request logging
+  that excludes payloads and credentials.
+- The balance snapshot must be authorised for the requesting customer and
+  sufficiently fresh. The scoring service does not authenticate a caller's
+  entitlement to a ledger account or atomically reserve funds.
 
 ## Authentication and observability
 
