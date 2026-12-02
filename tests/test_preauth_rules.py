@@ -184,9 +184,7 @@ def test_v2_rulebook_endpoint():
 
 
 def test_high_value_overspend_and_depletion_rules():
-    txn = PreAuthTransaction.model_validate(
-        transaction(amount=250_001, available_balance=100)
-    )
+    txn = PreAuthTransaction.model_validate(transaction(amount=250_001, available_balance=100))
     result = score_preauth(
         txn,
         VelocitySnapshot(),
