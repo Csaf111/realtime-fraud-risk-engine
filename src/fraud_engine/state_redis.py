@@ -14,16 +14,27 @@ Leakage guarantee (unchanged): callers ``snapshot()`` before ``record()``, and a
 only reads events with ``step - window_steps < ev_step <= step``, so a transaction never
 sees itself or any later event.
 
-Concurrency: serving uses :meth:`RedisVelocityStore.snapshot_and_record`, an optimistic
-``WATCH``/``MULTI``/``EXEC`` transaction over the event's two account keys. If another
-replica writes either key between the read and the commit, the transaction aborts and is
-retried with a fresh read, so concurrent events for the same account across replicas are
-serialised: each sees every event committed before it. Retries are counted in
-``contention_retries``; after ``max_atomic_retries`` aborts in a row it raises
-:class:`VelocityContentionError` rather than recording on a stale read. (Plain ``snapshot``
-and ``record`` remain separate round trips for what-if scoring and tests.) Concurrent events
-in the *same* step still have no defined order between them; route each account to one
-partition (e.g. Kafka keyed by ``nameOrig``) if you need a total order.
+Concurrency: serving uses :meth:`RedisVelocityStore.snapshot_and_record`, which reads the
+window and records the event atomically across replicas. Two modes (``atomic_mode``):
+
+* ``"lua"`` (default): one ``EVALSHA`` of a server-side Lua script does the read, the
+  ``INCR`` and the write. Redis runs a script to completion without interleaving other
+  commands, so there is no race to lose: one round trip per event, no retries, and no
+  ``VelocityContentionError`` however hot an account is. ``redis-py`` falls back to
+  ``EVAL`` (and re-caches the script) if the server answers ``NOSCRIPT``, e.g. after a
+  failover or ``SCRIPT FLUSH``.
+* ``"watch"``: an optimistic ``WATCH``/``MULTI``/``EXEC`` transaction over the event's two
+  account keys, for servers where scripting is disabled. If another replica writes either
+  key between the read and the commit, the transaction aborts and is retried with a fresh
+  read. Retries are counted in ``contention_retries``; after ``max_atomic_retries`` aborts in
+  a row it raises :class:`VelocityContentionError` rather than recording on a stale read.
+
+Both modes write byte-identical members and prune identically, so replicas running
+different modes (e.g. during a rolling deploy) can share the same keys. (Plain ``snapshot``
+and ``record`` remain separate round trips for what-if scoring and tests.) Concurrent
+events in the *same* step still have no defined order between them; route each account to
+one partition (e.g. Kafka keyed by ``nameOrig``) if you need a total order. Neither mode
+works across Redis Cluster slots: the orig, dest and sequence keys must live on one node.
 
 ``redis`` is an optional dependency (``pip install "realtime-fraud-risk-engine[redis]"``),
 imported only when :meth:`RedisVelocityStore.from_url` is used, so the default serving
@@ -37,6 +48,33 @@ from typing import Any
 from .state import VelocitySnapshot
 
 _SEQ_WIDTH = 20  # fits any 64-bit INCR value, keeps lexicographic == numeric order
+
+ATOMIC_MODES = frozenset({"lua", "watch"})
+
+# KEYS: orig key, dest key, seq key.
+# ARGV: exclusive lower step, step, amount repr, max events per key, ttl seconds (0 = none).
+# Mirrors ``snapshot`` + ``_queue_record`` exactly (same bounds, same member format), so the
+# result is identical to the WATCH path and to the in-memory store.
+_SNAPSHOT_AND_RECORD_LUA = """
+local lower = ARGV[1]
+local step = ARGV[2]
+local max_events = tonumber(ARGV[4])
+local ttl = tonumber(ARGV[5])
+local orig = redis.call('ZRANGEBYSCORE', KEYS[1], '(' .. lower, step)
+local dest = redis.call('ZRANGEBYSCORE', KEYS[2], '(' .. lower, step)
+local seq = redis.call('INCR', KEYS[3])
+local member = string.format('%020d', seq) .. '|' .. ARGV[3]
+for i = 1, 2 do
+  local key = KEYS[i]
+  redis.call('ZADD', key, step, member)
+  redis.call('ZREMRANGEBYSCORE', key, '-inf', lower)
+  redis.call('ZREMRANGEBYRANK', key, 0, -(max_events + 1))
+  if ttl > 0 then
+    redis.call('EXPIRE', key, ttl)
+  end
+end
+return {orig, dest}
+"""
 
 
 def _escape_glob(text: str) -> str:
@@ -66,7 +104,10 @@ class RedisVelocityStore:
         ttl_seconds: optional idle expiry for account keys (wall-clock safety net so
             dormant accounts don't accumulate; window pruning still happens per event).
         max_atomic_retries: optimistic-transaction attempts per event in
-            ``snapshot_and_record`` before giving up with ``VelocityContentionError``.
+            ``snapshot_and_record`` before giving up with ``VelocityContentionError``
+            (``atomic_mode="watch"`` only; the Lua path never retries).
+        atomic_mode: ``"lua"`` (default, one round trip per event) or ``"watch"``
+            (``WATCH``/``MULTI`` with retries, for servers with scripting disabled).
     """
 
     def __init__(
@@ -77,6 +118,7 @@ class RedisVelocityStore:
         key_prefix: str = "fre:velocity",
         ttl_seconds: int | None = None,
         max_atomic_retries: int = 16,
+        atomic_mode: str = "lua",
     ) -> None:
         if window_steps < 1:
             raise ValueError("window_steps must be >= 1")
@@ -88,13 +130,17 @@ class RedisVelocityStore:
             raise ValueError("ttl_seconds must be >= 1 when set")
         if max_atomic_retries < 1:
             raise ValueError("max_atomic_retries must be >= 1")
+        if atomic_mode not in ATOMIC_MODES:
+            raise ValueError(f"atomic_mode must be one of {sorted(ATOMIC_MODES)}")
         self.client = client
         self.window_steps = window_steps
         self.max_events_per_key = max_events_per_key
         self.key_prefix = key_prefix
         self.ttl_seconds = ttl_seconds
         self.max_atomic_retries = max_atomic_retries
+        self.atomic_mode = atomic_mode
         self.contention_retries = 0
+        self._script: Any = None  # registered lazily on first atomic call
 
     @classmethod
     def from_url(cls, url: str, **kwargs: Any) -> RedisVelocityStore:
@@ -138,10 +184,14 @@ class RedisVelocityStore:
         self._queue_record(pipe, name_orig, name_dest, step, amount, seq)
         pipe.execute()
 
+    @staticmethod
+    def _member(seq: int, amount: float) -> str:
+        return f"{seq:0{_SEQ_WIDTH}d}|{float(amount)!r}"
+
     def _queue_record(
         self, pipe: Any, name_orig: str, name_dest: str, step: int, amount: float, seq: int
     ) -> None:
-        member = f"{seq:0{_SEQ_WIDTH}d}|{float(amount)!r}"
+        member = self._member(seq, amount)
         lower = step - self.window_steps
         for key in (self._orig_key(name_orig), self._dest_key(name_dest)):
             pipe.zadd(key, {member: step})
@@ -155,7 +205,38 @@ class RedisVelocityStore:
     ) -> VelocitySnapshot:
         """Snapshot activity before this event, then record it, atomically across replicas.
 
-        Optimistic concurrency: ``WATCH`` both account keys, read the window, then queue
+        Dispatches on ``atomic_mode``: one Lua script call (default) or the optimistic
+        ``WATCH``/``MULTI`` transaction. Both return exactly the state the event was
+        recorded on top of.
+        """
+        if self.atomic_mode == "lua":
+            return self._snapshot_and_record_lua(name_orig, name_dest, step, amount)
+        return self._snapshot_and_record_watch(name_orig, name_dest, step, amount)
+
+    def _snapshot_and_record_lua(
+        self, name_orig: str, name_dest: str, step: int, amount: float
+    ) -> VelocitySnapshot:
+        """Single round trip: the script reads, increments and writes without interleaving."""
+        if self._script is None:
+            self._script = self.client.register_script(_SNAPSHOT_AND_RECORD_LUA)
+        orig_members, dest_members = self._script(
+            keys=[self._orig_key(name_orig), self._dest_key(name_dest), self._seq_key],
+            args=[
+                step - self.window_steps,
+                step,
+                repr(float(amount)),
+                self.max_events_per_key,
+                self.ttl_seconds or 0,
+            ],
+        )
+        oc, osum = _parse(orig_members)
+        dc, dsum = _parse(dest_members)
+        return VelocitySnapshot(oc, osum, dc, dsum)
+
+    def _snapshot_and_record_watch(
+        self, name_orig: str, name_dest: str, step: int, amount: float
+    ) -> VelocitySnapshot:
+        """Optimistic concurrency: ``WATCH`` both account keys, read the window, then queue
         the write in ``MULTI``/``EXEC``. If another client changed either key meanwhile,
         ``EXEC`` aborts (``WatchError``) and the whole read-then-write is retried, so the
         returned snapshot is exactly the state the event was recorded on top of.
