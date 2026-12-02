@@ -64,6 +64,13 @@ curl -s localhost:8000/v1/score -H 'content-type: application/json' \
   -d @scripts/sample_fraud.json | python -m json.tool
 ```
 
+Try the separate pre-authorisation contract:
+
+```bash
+curl -s localhost:8000/v2/score -H 'content-type: application/json' \
+  -d @scripts/sample_preauth.json | python -m json.tool
+```
+
 Or with Docker: `docker compose up --build`.
 
 Setting up on a new machine (macOS, Linux or Windows/WSL, from installing Python or Docker
@@ -85,11 +92,13 @@ Interactive docs live at `/docs` (Swagger) and `/redoc`.
 | `GET` | `/ready` | Readiness + mode (`rules-only` / `rules+model`) + model version; pings Redis backends and returns `503` if one is unreachable |
 | `GET` | `/metrics` | Prometheus-format counters, latency histogram, per-rule hits, score histogram |
 
-The separate [pre-authorisation v2 contract](docs/preauthorisation-v2.md) accepts only initiation-time facts and prior velocity; it rejects post-event balances and labels. It is rules-only, uses isolated velocity/idempotency namespaces, and is not a calibrated fraud probability.\n\nEvery response carries an `x-request-id` header. The API echoes yours or generates one.
+The separate [pre-authorisation v2 contract](docs/preauthorisation-v2.md) accepts only initiation-time facts and prior velocity; it rejects post-event balances and labels. It is rules-only, uses isolated velocity/idempotency namespaces, and is not a calibrated fraud probability.
+
+Every response carries an `x-request-id` header. The API echoes yours or generates one.
 
 **API-key authentication (optional).** Set `FRE_API_KEYS` (comma-separated, so keys can be
-rotated with an overlap) and every `/v1/*` path requires `Authorization: Bearer <key>` or
-`x-api-key: <key>`; unknown `/v1` paths are denied too. `POST /v1/labels` has its own scope:
+rotated with an overlap) and every `/v1/*` and `/v2/*` path requires `Authorization: Bearer <key>` or
+`x-api-key: <key>`; unknown `/v1` and `/v2` paths are denied too. `POST /v1/labels` has its own scope:
 set `FRE_LABEL_API_KEYS` so a payment client that can score cannot also post fraud labels
 (which would poison the `fre_label_*` metrics and the retraining feedback log); unset, it
 falls back to `FRE_API_KEYS`. The check runs in an ASGI middleware **before** the body is
