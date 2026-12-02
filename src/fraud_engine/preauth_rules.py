@@ -27,7 +27,7 @@ class PreAuthTransaction(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    transaction_id: str | None = Field(default=None, max_length=128)
+    transaction_id: str | None = Field(default=None, min_length=1, max_length=128)
     step: int = Field(ge=0, description="Event-time step used for deterministic replay.")
     type: TxnType
     amount: float = Field(ge=0, allow_inf_nan=False)
