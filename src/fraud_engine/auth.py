@@ -1,4 +1,4 @@
-"""Optional API-key authentication for the ``/v1/*`` and ``/v2/*`` endpoints, enforced before body parsing.
+"""Optional API-key authentication for versioned API routes, enforced before body parsing.
 
 Two scopes keep the two kinds of caller apart:
 
