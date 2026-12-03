@@ -24,6 +24,7 @@ VELOCITY_BACKENDS = frozenset({"memory", "redis"})
 IDEMPOTENCY_BACKENDS = frozenset({"memory", "redis"})
 REDIS_VELOCITY_ATOMIC_MODES = frozenset({"lua", "watch"})
 EXPLAIN_MODES = frozenset({"all", "flagged"})
+SCORE_EXECUTION_MODES = frozenset({"auto", "inline", "threadpool"})
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,13 @@ class Settings:
             identical score and decision with an empty ``top_features``. With a
             gradient-boosted model, TreeSHAP is >99% of engine time, so ``flagged`` makes
             approvals roughly 100x cheaper to score.
+        score_execution: where ``POST /v1/score`` runs the engine. ``inline`` scores on
+            the event loop (no worker-thread hop), which is only safe when every backend is
+            in memory; ``threadpool`` offloads to Starlette's worker pool (the classic
+            sync-endpoint behaviour, required for network backends such as Redis).
+            ``auto`` (default) picks ``inline`` when the velocity store and idempotency
+            store are both in memory, and ``threadpool`` otherwise. See
+            :mod:`fraud_engine.execution`.
     """
 
     review_threshold: float = 0.5
@@ -128,6 +136,7 @@ class Settings:
     model_sha256: str | None = None
     shadow_model_sha256: str | None = None
     explain_mode: str = "all"
+    score_execution: str = "auto"
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.review_threshold <= self.block_threshold <= 1.0:
@@ -176,6 +185,8 @@ class Settings:
             raise ValueError("idempotency_key_prefix must differ from redis_key_prefix")
         if self.explain_mode not in EXPLAIN_MODES:
             raise ValueError(f"explain_mode must be one of {sorted(EXPLAIN_MODES)}")
+        if self.score_execution not in SCORE_EXECUTION_MODES:
+            raise ValueError(f"score_execution must be one of {sorted(SCORE_EXECUTION_MODES)}")
         validate_keys("api_keys", self.api_keys)
         validate_keys("label_api_keys", self.label_api_keys)
         self._check_pin("model_sha256", "model_path")
@@ -227,4 +238,5 @@ class Settings:
             model_sha256=os.getenv("FRE_MODEL_SHA256") or None,
             shadow_model_sha256=os.getenv("FRE_SHADOW_MODEL_SHA256") or None,
             explain_mode=(os.getenv("FRE_EXPLAIN_MODE") or "all").strip().lower(),
+            score_execution=(os.getenv("FRE_SCORE_EXECUTION") or "auto").strip().lower(),
         )
