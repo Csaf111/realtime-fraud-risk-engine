@@ -129,5 +129,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           tag="v${{ needs.publish.outputs.version }}-build.${{ github.run_number }}"
+          # A re-run keeps github.run_number, so the tag may already exist from the first
+          # attempt. Same commit: nothing to do. Different commit: fail loudly.
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" >/dev/null 2>&1; then
+            tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+            if [ "$tagged" = "$GITHUB_SHA" ]; then
+              echo "Release $tag already exists for $GITHUB_SHA (re-run); nothing to do."
+              exit 0
+            fi
+            echo "::error::Release $tag exists for $tagged, not $GITHUB_SHA"
+            exit 1
+          fi
           gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes \
             --notes "Image: \`${{ needs.publish.outputs.image }}@${{ needs.publish.outputs.digest }}\`"

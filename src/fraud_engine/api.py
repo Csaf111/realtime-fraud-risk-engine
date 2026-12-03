@@ -11,16 +11,20 @@ from typing import Any, Protocol, runtime_checkable
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from .auth import ApiKeyAuth, ApiKeyMiddleware
 from .config import Settings
 from .drift import DriftMonitor, ScoreReference
+from .execution import ScoreExecution, resolve_score_execution
 from .feature_drift import FeatureDriftMonitor, FeatureReference
 from .feedback import FeedbackLog
 from .http_metrics import HttpMetrics, HttpMetricsMiddleware
 from .idempotency import (
+    ClaimInFlightError,
     IdempotencyBackend,
+    IdempotencyCache,
     IdempotencyConflictError,
     LookupStatus,
     build_idempotency_store,
@@ -73,21 +77,34 @@ def _observe(m: Metrics, scored: ScoredTransaction, served: bool = True) -> None
 
 
 def _score_served(
-    eng: RiskEngine, m: Metrics, cache: IdempotencyBackend | None, txn: Transaction
+    eng: RiskEngine,
+    m: Metrics,
+    cache: IdempotencyBackend | None,
+    txn: Transaction,
+    nowait: bool = False,
 ) -> tuple[RiskResult, bool]:
     """Score a state-updating transaction once per ``transaction_id``.
 
     Returns ``(result, replayed)``. A replay returns the original result and touches neither
     velocity state nor metrics. Raises ``HTTPException`` 409 on an id reused with a different
     payload and 503 if a concurrent duplicate is still being scored.
+
+    ``nowait`` (inline execution on the event loop, in-memory idempotency only) raises
+    :class:`ClaimInFlightError` instead of waiting for a concurrent duplicate; nothing has
+    been scored or recorded at that point, so the caller can retry in a worker thread.
     """
     txn_id = txn.transaction_id
     if cache is None or not txn_id:
         scored = eng.score_detailed(txn)
         _observe(m, scored)
         return scored.result, False
+    fp = fingerprint(txn.model_dump())
     try:
-        lookup = cache.claim(txn_id, fingerprint(txn.model_dump()))
+        if nowait:
+            assert isinstance(cache, IdempotencyCache)
+            lookup = cache.claim_nowait(txn_id, fp)
+        else:
+            lookup = cache.claim(txn_id, fp)
     except IdempotencyConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except TimeoutError as exc:
@@ -178,6 +195,9 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
             app.state.engine.feature_observer = feature_drift.observe
         store = app.state.engine.store
         app.state.idempotency = build_idempotency_store(settings)
+        app.state.score_execution = resolve_score_execution(
+            settings.score_execution, store, app.state.idempotency
+        )
         app.state.metrics = Metrics(
             drift=_drift_monitor(settings),
             feature_drift=feature_drift,
@@ -201,10 +221,11 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
                 settings.environment,
             )
         log.info(
-            "Engine ready: mode=%s version=%s env=%s",
+            "Engine ready: mode=%s version=%s env=%s score_execution=%s",
             app.state.engine.mode,
             app.state.engine.model_version,
             settings.environment,
+            app.state.score_execution,
         )
         yield
 
@@ -252,6 +273,7 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
             "mode": eng.mode,
             "model_version": eng.model_version,
             "environment": settings.environment,
+            "score_execution": str(request.app.state.score_execution),
             "drift_reference": "loaded" if request.app.state.metrics.drift else "none",
             "feature_drift_reference": (
                 "loaded" if request.app.state.metrics.feature_drift else "none"
@@ -271,7 +293,7 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
         return body
 
     @app.post("/v1/score", response_model=RiskResult, tags=["scoring"])
-    def score(txn: Transaction, request: Request, response: Response) -> RiskResult:
+    async def score(txn: Transaction, request: Request, response: Response) -> RiskResult:
         """Score one transaction and return the decision with its reasons.
 
         Idempotent per ``transaction_id``: a retry with the same payload returns the original
@@ -281,7 +303,16 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
         eng: RiskEngine = request.app.state.engine
         m: Metrics = request.app.state.metrics
         m.request("score")
-        result, replayed = _score_served(eng, m, request.app.state.idempotency, txn)
+        cache: IdempotencyBackend | None = request.app.state.idempotency
+        if request.app.state.score_execution is ScoreExecution.INLINE:
+            # In-memory backends only: no I/O on this path, so skip the worker-thread hop.
+            try:
+                result, replayed = _score_served(eng, m, cache, txn, nowait=True)
+            except ClaimInFlightError:
+                # A duplicate id is mid-scoring in another request: wait for it off the loop.
+                result, replayed = await run_in_threadpool(_score_served, eng, m, cache, txn)
+        else:
+            result, replayed = await run_in_threadpool(_score_served, eng, m, cache, txn)
         if replayed:
             response.headers["x-idempotent-replay"] = "true"
         return result

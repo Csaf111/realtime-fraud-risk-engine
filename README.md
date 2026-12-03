@@ -606,6 +606,7 @@ make lint typecheck
 | `test_features.py` | Every feature, ordering contract, edge cases |
 | `test_state.py` | Window maths, no self/future visibility, caps |
 | `test_state_redis.py` | Redis backend (fakeredis): same window semantics, parity with in-memory, shared state across replicas, namespacing |
+| `test_score_execution.py` | `FRE_SCORE_EXECUTION`: mode resolution from the live backends, scoring on/off the event loop, identical responses inline vs threadpool, in-flight duplicates waiting off the loop, fail-fast `inline` + Redis |
 | `test_idempotency_redis.py` | Shared idempotency (fakeredis): cross-replica replay and `409`, waiting duplicates, lease expiry/takeover, TTL, two API replicas recording velocity once |
 | `test_rules.py` | Each rule, capping, ordering, configurable thresholds |
 | `test_model.py` | Contributions sum to the logit, persistence, schema guards |
@@ -665,6 +666,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_MODEL_WEIGHT` | `0.6` | Blend weight of the model vs rules |
 | `FRE_RULES_FLOOR` | `0` | Rules as a hard floor under the blend: `risk ≥ floor × rules_score` (0-1) |
 | `FRE_EXPLAIN_MODE` | `all` | `all`: model explanations on every response. `flagged`: only on `REVIEW` / `BLOCK` (scores and decisions unchanged; much cheaper with a GBT model) |
+| `FRE_SCORE_EXECUTION` | `auto` | Where `POST /v1/score` runs: `inline` on the event loop (no worker-thread hop; in-memory backends only, refused at startup with Redis), `threadpool` in Starlette's worker pool, `auto` = `inline` when the velocity and idempotency stores are both in memory, else `threadpool`. Reported on `/ready` |
 | `FRE_VELOCITY_WINDOW_STEPS` | `24` | Velocity look-back (PaySim steps = hours) |
 | `FRE_HIGH_AMOUNT_THRESHOLD` | `200000` | R003 threshold |
 | `FRE_MAX_BATCH_SIZE` | `1000` | Batch endpoint limit |
@@ -704,6 +706,7 @@ are in [docs/cicd.md](docs/cicd.md).
 │   ├── state.py           Point-in-time VelocityStore + backend factory
 │   ├── state_redis.py     Redis-backed VelocityStore (optional extra)
 │   ├── idempotency.py     Per-transaction_id replay cache + backend factory
+│   ├── execution.py       Inline (event-loop) vs threadpool /v1/score execution
 │   ├── idempotency_redis.py  Shared Redis idempotency store (optional extra)
 │   ├── rules.py           Rulebook R001–R008
 │   ├── model.py           Pure-Python logistic baseline + exact explanations
@@ -755,7 +758,9 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
 - [ ] Latency
   - [x] Pure ASGI request-id middleware (drops `BaseHTTPMiddleware` from the hot path) and explanations only for flagged decisions (`FRE_EXPLAIN_MODE=flagged`)
-  - [ ] Async `/v1/score` for in-memory state (async Redis clients for the shared backends)
+  - [ ] Async `/v1/score`
+    - [x] In-memory state: scored inline on the event loop, no worker-thread hop; a duplicate id still in flight waits in the pool, never on the loop (`FRE_SCORE_EXECUTION=auto|inline|threadpool`)
+    - [ ] Async Redis clients for the shared velocity / idempotency backends
   - [x] Single-round-trip Redis velocity update (Lua script instead of `WATCH`/`MULTI` retries; `FRE_REDIS_VELOCITY_ATOMIC=lua|watch`)
 
 ## Acknowledgements
