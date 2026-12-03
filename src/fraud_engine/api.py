@@ -140,8 +140,7 @@ def _score_preauth_served(
         raise HTTPException(
             status_code=503,
             detail=(
-                "Idempotency is required for /v2/score; configure a non-zero "
-                "idempotency capacity"
+                "Idempotency is required for /v2/score; configure a non-zero idempotency capacity"
             ),
         )
 
