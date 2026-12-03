@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from .config import Settings
 
 __all__ = [
+    "ClaimInFlightError",
     "IdempotencyBackend",
     "IdempotencyCache",
     "IdempotencyConflictError",
@@ -73,6 +74,18 @@ class IdempotencyConflictError(Exception):
         super().__init__(
             f"transaction_id {transaction_id!r} was already scored with a different payload"
         )
+        self.transaction_id = transaction_id
+
+
+class ClaimInFlightError(Exception):
+    """:meth:`IdempotencyCache.claim_nowait` found the id in flight in another request.
+
+    The caller must not block where it is (e.g. on the event loop); it should retry with the
+    blocking :meth:`IdempotencyCache.claim` somewhere it may wait (a worker thread).
+    """
+
+    def __init__(self, transaction_id: str) -> None:
+        super().__init__(f"transaction_id {transaction_id!r} is in flight in another request")
         self.transaction_id = transaction_id
 
 
@@ -153,28 +166,41 @@ class IdempotencyCache:
         Raises :class:`IdempotencyConflictError` if the id was seen with another payload.
         """
         while True:
-            with self._lock:
-                entry = self._entries.get(transaction_id)
-                if entry is None:
-                    self._entries[transaction_id] = _Entry(
-                        payload_fingerprint, done=threading.Event()
-                    )
-                    return Lookup(LookupStatus.CLAIMED)
-                if entry.fingerprint != payload_fingerprint:
-                    self.conflicts += 1
-                    raise IdempotencyConflictError(transaction_id)
-                if entry.result is not None:
-                    self.replays += 1
-                    self._entries.move_to_end(transaction_id)
-                    return Lookup(LookupStatus.REPLAY, entry.result)
-                done = entry.done
+            outcome = self._try_claim(transaction_id, payload_fingerprint)
+            if isinstance(outcome, Lookup):
+                return outcome
             # In flight elsewhere: wait outside the lock, then re-check (the claimant may
             # have completed, or released the claim on failure so we can take it over).
-            assert done is not None
-            if not done.wait(self.wait_timeout_s):
+            if not outcome.wait(self.wait_timeout_s):
                 raise TimeoutError(
                     f"transaction_id {transaction_id!r} is still being scored by another request"
                 )
+
+    def claim_nowait(self, transaction_id: str, payload_fingerprint: str) -> Lookup:
+        """Like :meth:`claim`, but never blocks: raises :class:`ClaimInFlightError` instead of
+        waiting when another request is scoring the same id. Used by the inline (event-loop)
+        scoring path, which must not block the loop."""
+        outcome = self._try_claim(transaction_id, payload_fingerprint)
+        if isinstance(outcome, Lookup):
+            return outcome
+        raise ClaimInFlightError(transaction_id)
+
+    def _try_claim(self, transaction_id: str, payload_fingerprint: str) -> Lookup | threading.Event:
+        """One atomic attempt: a :class:`Lookup`, or the in-flight claimant's done-event."""
+        with self._lock:
+            entry = self._entries.get(transaction_id)
+            if entry is None:
+                self._entries[transaction_id] = _Entry(payload_fingerprint, done=threading.Event())
+                return Lookup(LookupStatus.CLAIMED)
+            if entry.fingerprint != payload_fingerprint:
+                self.conflicts += 1
+                raise IdempotencyConflictError(transaction_id)
+            if entry.result is not None:
+                self.replays += 1
+                self._entries.move_to_end(transaction_id)
+                return Lookup(LookupStatus.REPLAY, entry.result)
+            assert entry.done is not None
+            return entry.done
 
     def complete(self, transaction_id: str, result: RiskResult) -> None:
         """Store the result of a claimed id and wake any waiting duplicates."""
