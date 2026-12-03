@@ -4,12 +4,15 @@
 
 ```mermaid
 flowchart LR
-    client["Payment / wallet service"] -- "POST /v1/score<br/>(transaction JSON)" --> api
+    client["Payment / wallet service"] -- "POST /v1/score" --> api
+    client -- "POST /v2/score" --> api
     subgraph engine["realtime-fraud-risk-engine (container)"]
-        api["FastAPI app"] --> core["RiskEngine"]
-        core --> state[("VelocityStore<br/>in-memory or Redis")]
+        api["FastAPI app"] --> core["v1 RiskEngine"]
+        core --> state[("v1 VelocityStore<br/>in-memory or Redis")]
         core --> rules["Rulebook R001–R008"]
-        core --> model["Logistic baseline<br/>(optional JSON artifact)"]
+        core --> model["v1 Logistic / GBT model<br/>(optional JSON artifact)"]
+        api --> preauth["v2 PreAuth rules<br/>P001–P006"]
+        preauth --> state2[("v2 namespaced velocity")]
     end
     api -- "score, decision,<br/>reasons" --> client
     api -- "/metrics" --> prom["Prometheus / monitoring"]
@@ -53,6 +56,44 @@ sequenceDiagram
     E-->>A: RiskResult
     A-->>C: 200 {risk_score, decision, reasons, rule_hits, top_features, latency_ms}
 ```
+
+## 2.1 Pre-authorisation v2 request path
+
+`POST /v2/score` is a separate rules-only path. It does not call the v1
+`RiskEngine`, load the retrospective model artifact, or use the v1 feature
+vector.
+
+```mermaid
+sequenceDiagram
+    participant C as Payment client
+    participant A as FastAPI
+    participant I as Idempotency store
+    participant S as Velocity store
+    participant P as PreAuth rules v2
+    C->>A: POST /v2/score (available_balance, amount, type, accounts, step)
+    opt FRE_API_KEYS configured
+        A-->>C: 401 for missing / invalid score key, before body parsing
+    end
+    A->>A: Validate strict PreAuthTransaction (unknown / post-event fields → 422)
+    A->>I: Claim v2:<transaction_id>
+    alt Same id and payload already scored
+        I-->>A: Original RiskResult
+        A-->>C: 200 + x-idempotent-replay
+    else New transaction
+        A->>S: Atomic snapshot-and-record using v2:<account> keys
+        S-->>A: Prior-only VelocitySnapshot
+        A->>P: Evaluate P001–P006
+        P-->>A: Heuristic score + reason codes
+        A->>I: Complete idempotency claim
+        A-->>C: RiskResult (model_score = null)
+    end
+```
+
+The caller must supply `available_balance` from a sufficiently fresh ledger
+snapshot. PaySim's `oldbalanceOrg` is only an offline proxy. The v2 account
+and idempotency namespaces prevent retrospective v1 traffic from contaminating
+v2 velocity or replay keys. See [the v2 contract](preauthorisation-v2.md) for
+the rulebook, request example, authentication, limitations and release gates.
 
 ## 3. Offline training pipeline (leakage-safe)
 

@@ -251,6 +251,9 @@ def test_scope_for_path():
     assert scope_for_path("/v1/score") is AuthScope.SCORE
     assert scope_for_path("/v1/labels") is AuthScope.LABELS
     assert scope_for_path("/v1/labels/") is AuthScope.LABELS
+    assert scope_for_path("/v2/score") is AuthScope.SCORE
+    assert scope_for_path("/v2/unknown") is AuthScope.SCORE
+    assert scope_for_path("/v2") is None
 
 
 def test_check_unit():

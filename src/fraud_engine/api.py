@@ -33,6 +33,7 @@ from .idempotency import (
 from .limits import BodySizeLimitMiddleware
 from .metrics import Metrics
 from .outcomes import LabelStatus, OutcomeTracker
+from .preauth_rules import PreAuthTransaction, preauth_rulebook, score_preauth
 from .request_id import RequestIdMiddleware
 from .schemas import (
     BatchRequest,
@@ -43,7 +44,7 @@ from .schemas import (
     Transaction,
 )
 from .scoring import RiskEngine, ScoredTransaction
-from .state import VelocityStore
+from .state import VelocityStore, snapshot_and_record
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("fraud_engine.api")
@@ -120,6 +121,71 @@ def _score_served(
     cache.complete(txn_id, scored.result)
     _observe(m, scored)
     return scored.result, False
+
+
+def _score_preauth_served(
+    eng: RiskEngine,
+    cache: IdempotencyBackend | None,
+    txn: PreAuthTransaction,
+    settings: Settings,
+) -> tuple[RiskResult, bool]:
+    """Score a v2 transaction once, with a namespace separate from the legacy v1 path.
+
+    The v2 account keys and idempotency keys are namespaced so a retrospective v1 replay
+    cannot contaminate pre-authorisation velocity or collide with a v2 transaction id.
+    """
+    txn_id = txn.transaction_id
+    cache_key = f"v2:{txn_id}"
+
+    def score_once() -> RiskResult:
+        velocity = snapshot_and_record(
+            eng.store,
+            f"v2:{txn.nameOrig}",
+            f"v2:{txn.nameDest}",
+            txn.step,
+            txn.amount,
+        )
+        return score_preauth(
+            txn,
+            velocity,
+            review_threshold=settings.review_threshold,
+            block_threshold=settings.block_threshold,
+            high_amount_threshold=settings.high_amount_threshold,
+        )
+
+    if cache is None:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Idempotency is required for /v2/score; configure a non-zero idempotency capacity"
+            ),
+        )
+
+    try:
+        lookup = cache.claim(cache_key, fingerprint(txn.model_dump(mode="json")))
+    except IdempotencyConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"transaction_id {txn_id!r} was already scored with a different payload",
+        ) from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"transaction_id {txn_id!r} is still being scored",
+            headers={"retry-after": "1"},
+        ) from exc
+
+    if lookup.status is LookupStatus.REPLAY:
+        assert lookup.result is not None
+        return lookup.result, True
+
+    try:
+        result = score_once()
+    except BaseException:
+        cache.release(cache_key)
+        raise
+    cache.complete(cache_key, result)
+    return result, False
 
 
 def _check_batch_ids(transactions: list[Transaction]) -> None:
@@ -316,6 +382,30 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
         if replayed:
             response.headers["x-idempotent-replay"] = "true"
         return result
+
+    @app.post("/v2/score", response_model=RiskResult, tags=["scoring"])
+    def score_v2(txn: PreAuthTransaction, request: Request, response: Response) -> RiskResult:
+        """Score with the isolated pre-authorisation rules baseline.
+
+        This endpoint rejects post-event fields, uses a separate velocity namespace and
+        replays transaction_id retries without recording velocity a second time.
+        """
+        m: Metrics = request.app.state.metrics
+        m.request("score_v2")
+        result, replayed = _score_preauth_served(
+            request.app.state.engine,
+            request.app.state.idempotency,
+            txn,
+            settings,
+        )
+        if replayed:
+            response.headers["x-idempotent-replay"] = "true"
+        return result
+
+    @app.get("/v2/rules", tags=["explainability"])
+    def list_preauth_rules() -> list[dict[str, object]]:
+        """The pre-authorisation rulebook and stable P-prefixed reason codes."""
+        return preauth_rulebook()
 
     @app.post("/v1/score/batch", response_model=BatchResponse, tags=["scoring"])
     def score_batch(batch: BatchRequest, request: Request) -> BatchResponse:
