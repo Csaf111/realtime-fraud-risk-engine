@@ -87,7 +87,7 @@ def post_score(endpoint: str, payload: dict[str, Any], api_key: str | None) -> d
     return body
 
 
-def evaluate(rows: list[tuple[int, int]], flagged_decisions: set[int]) -> dict[str, Any]:
+def evaluate(rows: list[tuple[int, int]]) -> dict[str, Any]:
     tp = fp = fn = tn = 0
     for label, flagged in rows:
         if label and flagged:
@@ -153,7 +153,7 @@ def run(input_path: Path, output_path: Path, endpoint: str, api_key: str | None,
                 "model_version": result.get("model_version"),
                 "is_fraud": label,
             }, separators=(",", ":")) + "\n")
-    report = evaluate(labels_and_flags, set())
+    report = evaluate(labels_and_flags)
     report["decisions"] = dict(sorted(counts.items()))
     report["source"] = input_path.name
     report["scoring_endpoint"] = endpoint.rstrip("/") + "/v2/score"
