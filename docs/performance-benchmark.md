@@ -35,4 +35,31 @@ shrinks as per-request engine work grows: with a GBT model and `FRE_EXPLAIN_MODE
 TreeSHAP dominates and inline scoring also keeps the loop busy for those milliseconds, so
 `threadpool` can be the better choice there if `/health` latency under load matters.
 
+### Async Redis velocity (`FRE_SCORE_EXECUTION=async`)
+
+With `FRE_VELOCITY_BACKEND=redis`, `auto` uses the worker pool, so every request pays the
+thread hop *and* holds a pool slot for the whole Redis round trip; concurrency per process
+is capped by the pool's capacity limiter. `async` awaits the round trip on the event loop
+instead (`AsyncRedisVelocityStore`, `redis.asyncio`), and runs the CPU part of scoring
+inline. It currently requires in-memory (or disabled) idempotency, because the shared Redis
+idempotency store has only a blocking client so far. Responses and Redis state are identical
+to the sync client (tested on fakeredis, and run against a real Redis below). Keep the same
+Redis Cluster caveat (orig, dest and sequence keys on one node).
+
+One measurement on a shared cloud dev container (Python 3.13, Redis 7.0 on localhost, one
+uvicorn worker, rules-only, Lua velocity mode, in-memory idempotency,
+`scripts/latency_benchmark.py` with 3000 requests, warmup 200, two alternating runs each):
+
+| Concurrency | `FRE_SCORE_EXECUTION` | p50 ms | p95 ms | throughput rps |
+|---|---|---|---|---|
+| 16 | `threadpool` | 19.3–19.7 | 28.1–28.8 | ~790–800 |
+| 16 | `async` | 13.4–13.6 | 18.9–19.4 | ~1,120–1,130 |
+| 64 | `threadpool` | 77.3–78.5 | 100–103 | ~790–805 |
+| 64 | `async` | 57.4 | 66–80 | ~1,080–1,110 |
+
+Indicative only: an earlier warm-up pair on the same host showed the two modes level
+(~980 rps each), and Redis on localhost hides network latency. A real network round trip
+is where awaiting rather than parking a pool thread should matter more, so benchmark both
+modes against your own Redis before switching.
+
 For realistic capacity engineering, add mixed account distributions, burst tests, sustained soak tests, Redis concurrency tests, error budgets, and resource utilisation monitoring. Crucially, v1 uses post-transaction balances and is **not safe for live pre-authorisation decisions**.
