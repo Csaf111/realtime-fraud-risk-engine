@@ -32,7 +32,7 @@ authoritative ledger and define the consistency/freshness contract.
 3. Set a stable secret used only for pseudonymisation:
 
 ```bash
-export FRE_REPLAY_HMAC_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+export FRE_REPLAY_HMAC_KEY="replace-with-a-stable-random-secret-of-at-least-32-characters"
 export FRE_API_URL="http://127.0.0.1:8000"
 # Set only when FRE_API_KEYS is configured on the API:
 export FRE_API_KEY="your-scoring-key"
