@@ -44,7 +44,9 @@ from .schemas import (
     Transaction,
 )
 from .scoring import RiskEngine, ScoredTransaction
-from .state import VelocityStore, snapshot_and_record
+from .state import AsyncVelocityBackend, VelocityStore, snapshot_and_record
+from .state_redis import RedisVelocityStore
+from .state_redis_async import AsyncRedisVelocityStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("fraud_engine.api")
@@ -115,6 +117,48 @@ def _score_served(
         return lookup.result, True
     try:
         scored = eng.score_detailed(txn)
+    except BaseException:
+        cache.release(txn_id)
+        raise
+    cache.complete(txn_id, scored.result)
+    _observe(m, scored)
+    return scored.result, False
+
+
+async def _score_served_async(
+    eng: RiskEngine,
+    m: Metrics,
+    cache: IdempotencyBackend | None,
+    txn: Transaction,
+    store: AsyncVelocityBackend,
+) -> tuple[RiskResult, bool]:
+    """:func:`_score_served` for ``FRE_SCORE_EXECUTION=async``: same idempotency semantics,
+    with the velocity round trip awaited on ``store`` instead of blocking a worker thread.
+
+    ``cache`` is in memory (or ``None``), enforced at startup. Its claim never blocks the
+    loop: a duplicate still in flight waits for its claim in the worker pool.
+    """
+    txn_id = txn.transaction_id
+    if cache is None or not txn_id:
+        scored = await eng.score_detailed_async(txn, store)
+        _observe(m, scored)
+        return scored.result, False
+    assert isinstance(cache, IdempotencyCache)
+    fp = fingerprint(txn.model_dump())
+    try:
+        try:
+            lookup = cache.claim_nowait(txn_id, fp)
+        except ClaimInFlightError:
+            lookup = await run_in_threadpool(cache.claim, txn_id, fp)
+    except IdempotencyConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"retry-after": "1"}) from exc
+    if lookup.status is LookupStatus.REPLAY:
+        assert lookup.result is not None
+        return lookup.result, True
+    try:
+        scored = await eng.score_detailed_async(txn, store)
     except BaseException:
         cache.release(txn_id)
         raise
@@ -248,7 +292,17 @@ def _feature_drift_monitor(settings: Settings) -> FeatureDriftMonitor | None:
     return FeatureDriftMonitor(reference, settings.drift_window, settings.drift_min_samples)
 
 
-def create_app(settings: Settings | None = None, engine: RiskEngine | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    engine: RiskEngine | None = None,
+    async_velocity: AsyncVelocityBackend | None = None,
+) -> FastAPI:
+    """Build the API.
+
+    ``async_velocity`` overrides the ``redis.asyncio`` velocity client that
+    ``FRE_SCORE_EXECUTION=async`` otherwise builds from ``FRE_REDIS_URL`` (tests inject a
+    fake that shares state with the engine's sync store).
+    """
     settings = settings or Settings.from_env()
     auth = ApiKeyAuth(settings.api_keys, settings.label_api_keys)
     http_metrics = HttpMetrics()
@@ -264,6 +318,18 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
         app.state.score_execution = resolve_score_execution(
             settings.score_execution, store, app.state.idempotency
         )
+        app.state.async_velocity = None
+        owns_async_velocity = False
+        if app.state.score_execution is ScoreExecution.ASYNC:
+            if async_velocity is not None:
+                app.state.async_velocity = async_velocity
+            else:
+                assert isinstance(store, RedisVelocityStore)  # enforced by resolve
+                # Same URL and key layout as the engine's sync store: one shared state.
+                app.state.async_velocity = AsyncRedisVelocityStore.from_url(
+                    settings.redis_url, **store.layout_kwargs()
+                )
+                owns_async_velocity = True
         app.state.metrics = Metrics(
             drift=_drift_monitor(settings),
             feature_drift=feature_drift,
@@ -293,7 +359,11 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
             settings.environment,
             app.state.score_execution,
         )
-        yield
+        try:
+            yield
+        finally:
+            if owns_async_velocity:
+                await app.state.async_velocity.aclose()
 
     app = FastAPI(
         title="Realtime Fraud Risk Engine",
@@ -377,6 +447,11 @@ def create_app(settings: Settings | None = None, engine: RiskEngine | None = Non
             except ClaimInFlightError:
                 # A duplicate id is mid-scoring in another request: wait for it off the loop.
                 result, replayed = await run_in_threadpool(_score_served, eng, m, cache, txn)
+        elif request.app.state.score_execution is ScoreExecution.ASYNC:
+            # Redis velocity awaited on the loop (redis.asyncio), no worker-thread hop.
+            result, replayed = await _score_served_async(
+                eng, m, cache, txn, request.app.state.async_velocity
+            )
         else:
             result, replayed = await run_in_threadpool(_score_served, eng, m, cache, txn)
         if replayed:
