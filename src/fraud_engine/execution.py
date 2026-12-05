@@ -23,13 +23,16 @@ So ``/v1/score`` is an ``async`` endpoint with two execution modes:
   (:class:`~fraud_engine.state_redis_async.AsyncRedisVelocityStore`, same keys and Lua
   script as the blocking client), and the CPU part of scoring runs inline. No worker-thread
   hop, and concurrency is no longer capped by the pool's capacity limiter. It requires the
-  Redis velocity backend and an in-memory (or disabled) idempotency store, whose
+  Redis velocity backend. With an in-memory (or disabled) idempotency store, its
   non-blocking claim is used exactly as in ``inline``; a duplicate still in flight waits
-  for its claim in the pool, never on the loop. The shared Redis idempotency store has no
-  async client yet, so ``async`` with it fails fast at startup. ``auto`` never picks
-  ``async``. ``/ready`` keeps pinging the engine's blocking client, which uses the same
-  ``FRE_REDIS_URL``; ``/v1/score/batch`` and ``/v2/score`` keep using it too (both clients
-  share one key layout, and every update is atomic in Redis, so they can interleave).
+  for its claim in the pool, never on the loop. With the shared Redis idempotency store
+  (``FRE_IDEMPOTENCY_BACKEND=redis``) the claim, the completion and any wait for a
+  concurrent duplicate are awaited through a ``redis.asyncio`` client too
+  (:class:`~fraud_engine.idempotency_redis_async.AsyncRedisIdempotencyStore`, same entries
+  as the blocking client). ``auto`` never picks ``async``. ``/ready`` keeps pinging the
+  blocking clients, which use the same ``FRE_REDIS_URL``; ``/v1/score/batch`` and
+  ``/v2/score`` keep using them too (each pair of clients shares one key layout, and every
+  update is atomic in Redis, so they can interleave).
 
 ``FRE_SCORE_EXECUTION=auto`` (default) resolves from the *live* backends at startup:
 ``inline`` when both stores are in memory (or idempotency is disabled), else
@@ -46,6 +49,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 from .idempotency import IdempotencyBackend, IdempotencyCache
+from .idempotency_redis import RedisIdempotencyStore
 from .state import VelocityStore
 from .state_redis import RedisVelocityStore
 
@@ -71,7 +75,8 @@ def resolve_score_execution(
     the live velocity and idempotency backends.
 
     Raises ``ValueError`` for ``inline`` with a backend that may block on I/O, and for
-    ``async`` without the Redis velocity store or with a blocking idempotency store.
+    ``async`` without the Redis velocity store or with an idempotency store that has no
+    event-loop client.
     """
     if mode == "threadpool":
         return ScoreExecution.THREADPOOL
@@ -81,10 +86,12 @@ def resolve_score_execution(
                 "FRE_SCORE_EXECUTION=async requires FRE_VELOCITY_BACKEND=redis (it awaits the "
                 "Redis velocity round trip); with in-memory state use auto or inline."
             )
-        if not (idempotency is None or isinstance(idempotency, IdempotencyCache)):
+        if not (
+            idempotency is None or isinstance(idempotency, IdempotencyCache | RedisIdempotencyStore)
+        ):
             raise ValueError(
-                "FRE_SCORE_EXECUTION=async requires an in-memory (or disabled) idempotency "
-                "store; the Redis idempotency client is blocking. Use threadpool."
+                "FRE_SCORE_EXECUTION=async requires an in-memory, Redis or disabled "
+                "idempotency store (one with an event-loop client). Use threadpool."
             )
         return ScoreExecution.ASYNC
     in_memory = _in_memory(store, idempotency)
