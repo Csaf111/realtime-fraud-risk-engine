@@ -25,8 +25,9 @@ v1 as a retrospective scoring demonstration, not a live pre-authorisation decisi
 See [the decision-time contract](docs/decision-time-contract.md) and
 [preprocessing controls](docs/leakage-safe-preprocessing.md).
 
-> **Status:** starter project / baseline. PaySim is synthetic and has known artefacts, so
-> treat offline metrics accordingly (details in the dataset doc).
+> **Status:** engineering demonstration, not a production payment-authorisation service. The v1
+> model is retrospective; v2 is a separate rules-only pre-authorisation baseline. PaySim is
+> synthetic and has known artefacts, so offline metrics do not establish live fraud efficacy.
 
 ---
 
@@ -53,7 +54,7 @@ git clone https://github.com/Csaf111/realtime-fraud-risk-engine.git
 cd realtime-fraud-risk-engine
 python -m venv .venv && source .venv/bin/activate
 make install          # pip install -e ".[dev]"
-make test             # 100+ tests, coverage gate 85%
+make test             # full suite, coverage gate 85%
 make run              # http://localhost:8000/docs
 ```
 
@@ -62,6 +63,13 @@ In another terminal:
 ```bash
 curl -s localhost:8000/v1/score -H 'content-type: application/json' \
   -d @scripts/sample_fraud.json | python -m json.tool
+```
+
+Try the separate pre-authorisation contract:
+
+```bash
+curl -s localhost:8000/v2/score -H 'content-type: application/json' \
+  -d @scripts/sample_preauth.json | python -m json.tool
 ```
 
 Or with Docker: `docker compose up --build`.
@@ -78,16 +86,20 @@ Interactive docs live at `/docs` (Swagger) and `/redoc`.
 | `POST` | `/v1/score` | Score one transaction |
 | `POST` | `/v1/score/batch` | Score up to `FRE_MAX_BATCH_SIZE` transactions **in order** |
 | `POST` | `/v1/labels` | Report delayed fraud labels for scored transactions (monitoring only) |
-| `GET` | `/v1/rules` | The rulebook (code, description, points) |
+| `GET` | `/v1/rules` | The retrospective v1 rulebook |
+| `POST` | `/v2/score` | Pre-authorisation rules-only scoring under a separate request contract |
+| `GET` | `/v2/rules` | The pre-authorisation rulebook (P001–P006) |
 | `GET` | `/health` | Liveness |
 | `GET` | `/ready` | Readiness + mode (`rules-only` / `rules+model`) + model version; pings Redis backends and returns `503` if one is unreachable |
 | `GET` | `/metrics` | Prometheus-format counters, latency histogram, per-rule hits, score histogram |
 
+The separate [pre-authorisation v2 contract](docs/preauthorisation-v2.md) accepts only initiation-time facts and prior velocity; it rejects post-event balances and labels. It is rules-only, uses isolated velocity/idempotency namespaces, and is not a calibrated fraud probability. A non-empty transaction ID and an enabled idempotency backend are required; if idempotency is disabled, v2 returns `503`.
+
 Every response carries an `x-request-id` header. The API echoes yours or generates one.
 
 **API-key authentication (optional).** Set `FRE_API_KEYS` (comma-separated, so keys can be
-rotated with an overlap) and every `/v1/*` path requires `Authorization: Bearer <key>` or
-`x-api-key: <key>`; unknown `/v1` paths are denied too. `POST /v1/labels` has its own scope:
+rotated with an overlap) and every `/v1/*` and `/v2/*` path requires `Authorization: Bearer <key>` or
+`x-api-key: <key>`; unknown `/v1` and `/v2` paths are denied too. `POST /v1/labels` has its own scope:
 set `FRE_LABEL_API_KEYS` so a payment client that can score cannot also post fraud labels
 (which would poison the `fre_label_*` metrics and the retraining feedback log); unset, it
 falls back to `FRE_API_KEYS`. The check runs in an ASGI middleware **before** the body is
@@ -586,11 +598,15 @@ Full diagrams (system context, request sequence, training pipeline, scoring, CI/
 flowchart LR
     client["Payment service"] -- "POST /v1/score" --> api["FastAPI"]
     api --> eng["RiskEngine"]
-    eng --> st[("VelocityStore")]
+    eng --> st[("v1 VelocityStore")]
     eng --> rules["Rules R001–R008"]
-    eng --> lr["Logistic baseline<br/>(optional)"]
+    eng --> lr["v1 logistic / GBT model<br/>(optional)"]
+    client -- "POST /v2/score" --> api
+    api --> preauth["PreAuth rules v2<br/>P001–P006"]
+    preauth --> st2[("v2 namespaced velocity")]
     eng -- "score · decision · reasons" --> client
-    csv[("PaySim CSV")] --> pipe["Leakage-safe pipeline<br/>same feature code"] --> art[("baseline.json")] -.-> lr
+    preauth -- "heuristic score · decision · reasons" --> client
+    csv[("PaySim CSV")] --> pipe["Leakage-safe v1 pipeline"] --> art[("baseline.json")] -.-> lr
 ```
 
 ## Testing
@@ -606,8 +622,10 @@ make lint typecheck
 | `test_features.py` | Every feature, ordering contract, edge cases |
 | `test_state.py` | Window maths, no self/future visibility, caps |
 | `test_state_redis.py` | Redis backend (fakeredis): same window semantics, parity with in-memory, shared state across replicas, namespacing |
+| `test_state_redis_async.py` | Async Redis velocity client (`redis.asyncio`, fakeredis): byte-identical keys and snapshots vs the sync client (Lua and `WATCH`), interleaved sync/async writers sharing state, atomic concurrent bursts, `WATCH` retries/give-up, engine async path == sync path, `FRE_SCORE_EXECUTION=async` API (replay, `409`, in-flight duplicate claimed off the loop, claim released on failure, fail-fast without Redis) |
 | `test_score_execution.py` | `FRE_SCORE_EXECUTION`: mode resolution from the live backends, scoring on/off the event loop, identical responses inline vs threadpool, in-flight duplicates waiting off the loop, fail-fast `inline` + Redis |
 | `test_idempotency_redis.py` | Shared idempotency (fakeredis): cross-replica replay and `409`, waiting duplicates, lease expiry/takeover, TTL, two API replicas recording velocity once |
+| `test_idempotency_redis_async.py` | Async Redis idempotency client (`redis.asyncio`, fakeredis): replays/conflicts across sync and async clients, byte-compatible entries, waiting duplicates that don't block the loop, lease takeover, `WATCH` retries/give-up, `FRE_SCORE_EXECUTION=async` + `FRE_IDEMPOTENCY_BACKEND=redis` API with no worker-pool use, async and threadpool replicas sharing replays, `503` on an in-flight duplicate |
 | `test_rules.py` | Each rule, capping, ordering, configurable thresholds |
 | `test_model.py` | Contributions sum to the logit, persistence, schema guards |
 | `test_trees.py` | Gradient-boosted trees: TreeSHAP equals brute-force Shapley values, additivity, scikit-learn export parity, artifact validation, loader dispatch, serving + shadowing |
@@ -615,7 +633,7 @@ make lint typecheck
 | `test_rules_floor.py` | Rules floor: blend maths, monotonicity, confident-wrong model cannot approve rule-flagged fraud, shadow and training parity |
 | `test_preprocessing.py` | **Leakage tests**: label independence, future invariance, online/offline parity, split gap, forbidden columns |
 | `test_train.py` | End-to-end training (logistic and `--model gbt`) on synthetic data, CLI, export parity gate |
-| `test_api.py` | All endpoints, validation, label rejection, batch limits, metrics |
+| `test_api.py` | v1 endpoints, validation, label rejection, batch limits, metrics |\n| `test_preauth_rules.py` | v2 contract rejection, rule scoring, API-key scope, idempotency and v1/v2 state isolation |
 | `test_metrics.py` | Rule-hit counters, cumulative score histogram, no identifiers in labels |
 | `test_thresholds.py` | Alert-budget threshold selection: ties, saturation, ordering, test-window evaluation |
 | `test_drift.py` | PSI maths, score reference round-trip and validation, rolling window, `/metrics` export, label-independent reference from the training window |
@@ -666,7 +684,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_MODEL_WEIGHT` | `0.6` | Blend weight of the model vs rules |
 | `FRE_RULES_FLOOR` | `0` | Rules as a hard floor under the blend: `risk ≥ floor × rules_score` (0-1) |
 | `FRE_EXPLAIN_MODE` | `all` | `all`: model explanations on every response. `flagged`: only on `REVIEW` / `BLOCK` (scores and decisions unchanged; much cheaper with a GBT model) |
-| `FRE_SCORE_EXECUTION` | `auto` | Where `POST /v1/score` runs: `inline` on the event loop (no worker-thread hop; in-memory backends only, refused at startup with Redis), `threadpool` in Starlette's worker pool, `auto` = `inline` when the velocity and idempotency stores are both in memory, else `threadpool`. Reported on `/ready` |
+| `FRE_SCORE_EXECUTION` | `auto` | Where `POST /v1/score` runs: `inline` on the event loop (no worker-thread hop; in-memory backends only, refused at startup with Redis), `threadpool` in Starlette's worker pool, `auto` = `inline` when the velocity and idempotency stores are both in memory, else `threadpool`; `async` (opt-in) awaits the Redis velocity round trip on the loop with a `redis.asyncio` client (same keys and Lua script as the blocking client) and needs `FRE_VELOCITY_BACKEND=redis`, refused at startup otherwise; with `FRE_IDEMPOTENCY_BACKEND=redis` the idempotency claim/completion is awaited through a `redis.asyncio` client too (same entries as the blocking client). Reported on `/ready` |
 | `FRE_VELOCITY_WINDOW_STEPS` | `24` | Velocity look-back (PaySim steps = hours) |
 | `FRE_HIGH_AMOUNT_THRESHOLD` | `200000` | R003 threshold |
 | `FRE_MAX_BATCH_SIZE` | `1000` | Batch endpoint limit |
@@ -690,7 +708,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_IDEMPOTENCY_BACKEND` | `memory` | `memory` (per replica) or `redis` (shared across replicas via `FRE_REDIS_URL`; needs the `redis` extra) |
 | `FRE_IDEMPOTENCY_TTL_SECONDS` | `86400` | How long the `redis` backend keeps a completed result for replay |
 | `FRE_IDEMPOTENCY_KEY_PREFIX` | `fre:idempotency` | Namespace for idempotency keys in Redis (must differ from `FRE_REDIS_KEY_PREFIX`) |
-| `FRE_API_KEYS` | unset | Comma-separated API keys required on `/v1/*` (Bearer or `x-api-key`; 16-256 chars). Unset leaves scoring open |
+| `FRE_API_KEYS` | unset | Comma-separated API keys required on `/v1/*` and `/v2/*` (Bearer or `x-api-key`; 16-256 chars). Unset leaves scoring open |
 | `FRE_LABEL_API_KEYS` | unset | Separate keys for `POST /v1/labels`; unset falls back to `FRE_API_KEYS` |
 | `PORT` | `8000` | Container listen port |
 
@@ -705,10 +723,13 @@ are in [docs/cicd.md](docs/cicd.md).
 │   ├── features.py        Shared online/offline feature code
 │   ├── state.py           Point-in-time VelocityStore + backend factory
 │   ├── state_redis.py     Redis-backed VelocityStore (optional extra)
+│   ├── state_redis_async.py  redis.asyncio velocity client (FRE_SCORE_EXECUTION=async)
 │   ├── idempotency.py     Per-transaction_id replay cache + backend factory
 │   ├── execution.py       Inline (event-loop) vs threadpool /v1/score execution
 │   ├── idempotency_redis.py  Shared Redis idempotency store (optional extra)
-│   ├── rules.py           Rulebook R001–R008
+│   ├── idempotency_redis_async.py  redis.asyncio idempotency client (FRE_SCORE_EXECUTION=async)
+│   ├── rules.py           Retrospective rulebook R001–R008
+│   ├── preauth_rules.py   Decision-time v2 rulebook P001–P006
 │   ├── model.py           Pure-Python logistic baseline + exact explanations
 │   ├── trees.py           Pure-Python gradient-boosted trees + exact TreeSHAP
 │   ├── artifacts.py       Model artifact loader (dispatch on model_type)
@@ -753,14 +774,17 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Atomic velocity read-then-write (`snapshot_and_record`): concurrent bursts on one account can't share a stale snapshot (in-memory lock; Redis Lua script by default, or `WATCH`/`MULTI` with bounded retries)
 - [x] Shared idempotency across replicas: Redis `SET NX` claims with a lease, compare-and-set completion, TTL retention (`FRE_IDEMPOTENCY_BACKEND=redis`, `fre_idempotency_lease_lost_total`)
 - [x] Dependency-aware readiness: `/ready` pings the Redis velocity / idempotency backends and returns `503 not_ready` while one is unreachable (no secrets in the probe body)
-- [x] Optional API-key authentication before body parsing, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
+- [x] Optional API-key authentication before body parsing for v1 and v2 scoring, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
+- [x] Isolated pre-authorisation v2 rules endpoint with strict request schema, separate velocity/idempotency namespaces and a published rulebook (`POST /v2/score`, `GET /v2/rules`)
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
-- [ ] Latency
+- [x] Latency
   - [x] Pure ASGI request-id middleware (drops `BaseHTTPMiddleware` from the hot path) and explanations only for flagged decisions (`FRE_EXPLAIN_MODE=flagged`)
-  - [ ] Async `/v1/score`
+  - [x] Async `/v1/score`
     - [x] In-memory state: scored inline on the event loop, no worker-thread hop; a duplicate id still in flight waits in the pool, never on the loop (`FRE_SCORE_EXECUTION=auto|inline|threadpool`)
-    - [ ] Async Redis clients for the shared velocity / idempotency backends
+    - [x] Async Redis clients for the shared velocity / idempotency backends
+      - [x] Velocity: `AsyncRedisVelocityStore` (`redis.asyncio`, byte-identical keys/Lua script, sync and async writers share state) and `FRE_SCORE_EXECUTION=async` for `/v1/score` with in-memory idempotency
+      - [x] Idempotency: `AsyncRedisIdempotencyStore` (`redis.asyncio`, same entries/lease/token CAS as the blocking client, shared counters), so `async` also covers `FRE_IDEMPOTENCY_BACKEND=redis` with no worker-pool hop
   - [x] Single-round-trip Redis velocity update (Lua script instead of `WATCH`/`MULTI` retries; `FRE_REDIS_VELOCITY_ATOMIC=lua|watch`)
 
 ## Acknowledgements

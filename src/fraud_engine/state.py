@@ -219,6 +219,21 @@ class AtomicVelocityBackend(VelocityBackend, Protocol):
     ) -> VelocitySnapshot: ...
 
 
+@runtime_checkable
+class AsyncVelocityBackend(Protocol):
+    """An event-loop velocity backend (e.g. ``AsyncRedisVelocityStore``).
+
+    Same contract as :class:`AtomicVelocityBackend`, with awaitable calls: the snapshot
+    covers only events strictly before this one, and the event is recorded atomically.
+    """
+
+    async def snapshot(self, name_orig: str, name_dest: str, step: int) -> VelocitySnapshot: ...
+
+    async def snapshot_and_record(
+        self, name_orig: str, name_dest: str, step: int, amount: float
+    ) -> VelocitySnapshot: ...
+
+
 def snapshot_and_record(
     store: VelocityBackend, name_orig: str, name_dest: str, step: int, amount: float
 ) -> VelocitySnapshot:

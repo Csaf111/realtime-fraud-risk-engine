@@ -93,11 +93,16 @@ def _parse(members: list[Any]) -> tuple[int, float]:
     return len(members), total
 
 
-class RedisVelocityStore:
-    """Shared velocity store with the same semantics as ``VelocityStore``.
+class RedisVelocityLayout:
+    """Configuration, key layout and write commands shared by the sync and async stores.
+
+    Keeping one definition means :class:`RedisVelocityStore` and
+    :class:`~fraud_engine.state_redis_async.AsyncRedisVelocityStore` write byte-identical
+    keys and members, so replicas (or endpoints) using either client share the same state.
 
     Args:
-        client: a ``redis.Redis``-compatible client (``fakeredis`` works in tests).
+        client: a ``redis.Redis``-compatible client (``fakeredis`` works in tests), or a
+            ``redis.asyncio.Redis``-compatible one for the async store.
         window_steps: look-back window in PaySim steps.
         max_events_per_key: cap per account set; the oldest events are dropped first.
         key_prefix: namespace for all keys written by this store.
@@ -142,6 +147,70 @@ class RedisVelocityStore:
         self.contention_retries = 0
         self._script: Any = None  # registered lazily on first atomic call
 
+    def layout_kwargs(self) -> dict[str, Any]:
+        """Constructor arguments (minus the client) that reproduce this key layout."""
+        return {
+            "window_steps": self.window_steps,
+            "max_events_per_key": self.max_events_per_key,
+            "key_prefix": self.key_prefix,
+            "ttl_seconds": self.ttl_seconds,
+            "max_atomic_retries": self.max_atomic_retries,
+            "atomic_mode": self.atomic_mode,
+        }
+
+    def _orig_key(self, name: str) -> str:
+        return f"{self.key_prefix}:orig:{name}"
+
+    def _dest_key(self, name: str) -> str:
+        return f"{self.key_prefix}:dest:{name}"
+
+    @property
+    def _seq_key(self) -> str:
+        return f"{self.key_prefix}:seq"
+
+    @property
+    def _scan_pattern(self) -> str:
+        return f"{_escape_glob(self.key_prefix)}:*"
+
+    def _script_args(self, step: int, amount: float) -> list[Any]:
+        return [
+            step - self.window_steps,
+            step,
+            repr(float(amount)),
+            self.max_events_per_key,
+            self.ttl_seconds or 0,
+        ]
+
+    @staticmethod
+    def _member(seq: int, amount: float) -> str:
+        return f"{seq:0{_SEQ_WIDTH}d}|{float(amount)!r}"
+
+    def _queue_record(
+        self, pipe: Any, name_orig: str, name_dest: str, step: int, amount: float, seq: int
+    ) -> None:
+        """Queue the write for one event (buffered pipeline: works for sync and async)."""
+        member = self._member(seq, amount)
+        lower = step - self.window_steps
+        for key in (self._orig_key(name_orig), self._dest_key(name_dest)):
+            pipe.zadd(key, {member: step})
+            pipe.zremrangebyscore(key, "-inf", lower)  # same as in-memory: drop <= lower
+            pipe.zremrangebyrank(key, 0, -(self.max_events_per_key + 1))
+            if self.ttl_seconds is not None:
+                pipe.expire(key, self.ttl_seconds)
+
+
+def snapshot_from_members(orig_members: list[Any], dest_members: list[Any]) -> VelocitySnapshot:
+    oc, osum = _parse(orig_members)
+    dc, dsum = _parse(dest_members)
+    return VelocitySnapshot(oc, osum, dc, dsum)
+
+
+class RedisVelocityStore(RedisVelocityLayout):
+    """Shared velocity store with the same semantics as ``VelocityStore``.
+
+    Constructor arguments: see :class:`RedisVelocityLayout`.
+    """
+
     @classmethod
     def from_url(cls, url: str, **kwargs: Any) -> RedisVelocityStore:
         try:
@@ -156,16 +225,6 @@ class RedisVelocityStore:
     def ping(self) -> None:
         """Round-trip to Redis; raises if it is unreachable (used by ``/ready``)."""
         self.client.ping()
-
-    def _orig_key(self, name: str) -> str:
-        return f"{self.key_prefix}:orig:{name}"
-
-    def _dest_key(self, name: str) -> str:
-        return f"{self.key_prefix}:dest:{name}"
-
-    @property
-    def _seq_key(self) -> str:
-        return f"{self.key_prefix}:seq"
 
     def snapshot(self, name_orig: str, name_dest: str, step: int) -> VelocitySnapshot:
         """Return activity strictly before the current event, within the window."""
@@ -183,22 +242,6 @@ class RedisVelocityStore:
         pipe = self.client.pipeline(transaction=True)
         self._queue_record(pipe, name_orig, name_dest, step, amount, seq)
         pipe.execute()
-
-    @staticmethod
-    def _member(seq: int, amount: float) -> str:
-        return f"{seq:0{_SEQ_WIDTH}d}|{float(amount)!r}"
-
-    def _queue_record(
-        self, pipe: Any, name_orig: str, name_dest: str, step: int, amount: float, seq: int
-    ) -> None:
-        member = self._member(seq, amount)
-        lower = step - self.window_steps
-        for key in (self._orig_key(name_orig), self._dest_key(name_dest)):
-            pipe.zadd(key, {member: step})
-            pipe.zremrangebyscore(key, "-inf", lower)  # same as in-memory: drop <= lower
-            pipe.zremrangebyrank(key, 0, -(self.max_events_per_key + 1))
-            if self.ttl_seconds is not None:
-                pipe.expire(key, self.ttl_seconds)
 
     def snapshot_and_record(
         self, name_orig: str, name_dest: str, step: int, amount: float
@@ -221,17 +264,9 @@ class RedisVelocityStore:
             self._script = self.client.register_script(_SNAPSHOT_AND_RECORD_LUA)
         orig_members, dest_members = self._script(
             keys=[self._orig_key(name_orig), self._dest_key(name_dest), self._seq_key],
-            args=[
-                step - self.window_steps,
-                step,
-                repr(float(amount)),
-                self.max_events_per_key,
-                self.ttl_seconds or 0,
-            ],
+            args=self._script_args(step, amount),
         )
-        oc, osum = _parse(orig_members)
-        dc, dsum = _parse(dest_members)
-        return VelocitySnapshot(oc, osum, dc, dsum)
+        return snapshot_from_members(orig_members, dest_members)
 
     def _snapshot_and_record_watch(
         self, name_orig: str, name_dest: str, step: int, amount: float
@@ -268,8 +303,7 @@ class RedisVelocityStore:
         )
 
     def _keys(self) -> list[Any]:
-        pattern = f"{_escape_glob(self.key_prefix)}:*"
-        return list(self.client.scan_iter(match=pattern, count=500))
+        return list(self.client.scan_iter(match=self._scan_pattern, count=500))
 
     def reset(self) -> None:
         """Delete every key under ``key_prefix`` (never touches other namespaces)."""

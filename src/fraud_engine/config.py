@@ -24,7 +24,7 @@ VELOCITY_BACKENDS = frozenset({"memory", "redis"})
 IDEMPOTENCY_BACKENDS = frozenset({"memory", "redis"})
 REDIS_VELOCITY_ATOMIC_MODES = frozenset({"lua", "watch"})
 EXPLAIN_MODES = frozenset({"all", "flagged"})
-SCORE_EXECUTION_MODES = frozenset({"auto", "inline", "threadpool"})
+SCORE_EXECUTION_MODES = frozenset({"async", "auto", "inline", "threadpool"})
 
 
 @dataclass(frozen=True)
@@ -101,8 +101,10 @@ class Settings:
             in memory; ``threadpool`` offloads to Starlette's worker pool (the classic
             sync-endpoint behaviour, required for network backends such as Redis).
             ``auto`` (default) picks ``inline`` when the velocity store and idempotency
-            store are both in memory, and ``threadpool`` otherwise. See
-            :mod:`fraud_engine.execution`.
+            store are both in memory, and ``threadpool`` otherwise. ``async`` (opt-in) awaits
+            the Redis velocity round trip on the loop with an ``redis.asyncio`` client; it
+            requires ``velocity_backend == "redis"`` and an in-memory (or disabled)
+            idempotency store. See :mod:`fraud_engine.execution`.
     """
 
     review_threshold: float = 0.5

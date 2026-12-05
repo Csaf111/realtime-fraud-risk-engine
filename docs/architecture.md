@@ -4,12 +4,15 @@
 
 ```mermaid
 flowchart LR
-    client["Payment / wallet service"] -- "POST /v1/score<br/>(transaction JSON)" --> api
+    client["Payment / wallet service"] -- "POST /v1/score" --> api
+    client -- "POST /v2/score" --> api
     subgraph engine["realtime-fraud-risk-engine (container)"]
-        api["FastAPI app"] --> core["RiskEngine"]
-        core --> state[("VelocityStore<br/>in-memory or Redis")]
+        api["FastAPI app"] --> core["v1 RiskEngine"]
+        core --> state[("v1 VelocityStore<br/>in-memory or Redis")]
         core --> rules["Rulebook R001–R008"]
-        core --> model["Logistic baseline<br/>(optional JSON artifact)"]
+        core --> model["v1 Logistic / GBT model<br/>(optional JSON artifact)"]
+        api --> preauth["v2 PreAuth rules<br/>P001–P006"]
+        preauth --> state2[("v2 namespaced velocity")]
     end
     api -- "score, decision,<br/>reasons" --> client
     api -- "/metrics" --> prom["Prometheus / monitoring"]
@@ -53,6 +56,44 @@ sequenceDiagram
     E-->>A: RiskResult
     A-->>C: 200 {risk_score, decision, reasons, rule_hits, top_features, latency_ms}
 ```
+
+## 2.1 Pre-authorisation v2 request path
+
+`POST /v2/score` is a separate rules-only path. It does not call the v1
+`RiskEngine`, load the retrospective model artifact, or use the v1 feature
+vector.
+
+```mermaid
+sequenceDiagram
+    participant C as Payment client
+    participant A as FastAPI
+    participant I as Idempotency store
+    participant S as Velocity store
+    participant P as PreAuth rules v2
+    C->>A: POST /v2/score (available_balance, amount, type, accounts, step)
+    opt FRE_API_KEYS configured
+        A-->>C: 401 for missing / invalid score key, before body parsing
+    end
+    A->>A: Validate strict PreAuthTransaction (unknown / post-event fields → 422)
+    A->>I: Claim v2:<transaction_id>
+    alt Same id and payload already scored
+        I-->>A: Original RiskResult
+        A-->>C: 200 + x-idempotent-replay
+    else New transaction
+        A->>S: Atomic snapshot-and-record using v2:<account> keys
+        S-->>A: Prior-only VelocitySnapshot
+        A->>P: Evaluate P001–P006
+        P-->>A: Heuristic score + reason codes
+        A->>I: Complete idempotency claim
+        A-->>C: RiskResult (model_score = null)
+    end
+```
+
+The caller must supply `available_balance` from a sufficiently fresh ledger
+snapshot. PaySim's `oldbalanceOrg` is only an offline proxy. The v2 account
+and idempotency namespaces prevent retrospective v1 traffic from contaminating
+v2 velocity or replay keys. See [the v2 contract](preauthorisation-v2.md) for
+the rulebook, request example, authentication, limitations and release gates.
 
 ## 3. Offline training pipeline (leakage-safe)
 
@@ -147,7 +188,7 @@ flowchart LR
 | Velocity state | In-process deques by default (idle account keys evicted once every event has left the window, so memory tracks active accounts, not all accounts ever seen; parity-tested against a non-evicting store); `FRE_VELOCITY_BACKEND=redis` shares Redis sorted sets keyed by account (same interface, parity-tested) | Snapshot+record is atomic (lock / one Lua script call, or `WATCH`-`MULTI`); per-account partitioning still needed for a defined order *within* a step |
 | Model | JSON coefficients, pure-Python inference (~µs) | Gradient-boosted trees + TreeSHAP (`--model gbt`); rules as a hard floor via `FRE_RULES_FLOOR` |
 | Retries | Idempotent per `transaction_id`: bounded in-memory replay cache per replica (`FRE_IDEMPOTENCY_CAPACITY`), or shared across replicas with `FRE_IDEMPOTENCY_BACKEND=redis` (`SET NX` lease claims, compare-and-set completion, TTL retention), so a retry landing on any replica replays instead of re-recording velocity | Idempotency for the Kafka consumer path (today sinks must dedupe on `transaction_id`) |
-| Throughput | Single uvicorn worker; `/v1/score` runs inline on the event loop when all state is in memory (`FRE_SCORE_EXECUTION=auto`), in the worker pool with Redis backends; `/ready` returns `503` while a configured Redis backend is unreachable, so a load balancer drains that replica | Horizontal replicas behind a load balancer with the Redis velocity backend |
+| Throughput | Single uvicorn worker; `/v1/score` runs inline on the event loop when all state is in memory (`FRE_SCORE_EXECUTION=auto`), in the worker pool with Redis backends (or awaited on the loop with the `redis.asyncio` velocity and idempotency clients via opt-in `FRE_SCORE_EXECUTION=async`); `/ready` returns `503` while a configured Redis backend is unreachable, so a load balancer drains that replica | Horizontal replicas behind a load balancer with the Redis velocity backend |
 | Ingestion | Synchronous HTTP; `fraud_engine.stream` consumes a Kafka topic and produces results/dead letters back to topics (at-least-once), with consumer-group rebalance hooks and textfile metrics | Per-partition watermarks; consumer lag in the metrics file |
 | Feedback | `POST /v1/labels` joins labels to served decisions; optional JSONL feedback log of served features + labels; `train --feedback` retrains a candidate for shadow deployment; `fraud_engine.promote` gates candidate vs live on the unseen labelled tail | Scheduled retrain + gate in CI |
 | Monitoring | Counters, latency and score histograms, per-rule hits, rolling score PSI and per-feature PSI vs training references | Delayed-label precision/recall |

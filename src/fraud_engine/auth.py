@@ -1,10 +1,9 @@
-"""Optional API-key authentication for the ``/v1/*`` endpoints, enforced before body parsing.
+"""Optional API-key authentication for versioned API routes, enforced before body parsing.
 
 Two scopes keep the two kinds of caller apart:
 
-* ``score``: ``POST /v1/score``, ``POST /v1/score/batch``, ``GET /v1/rules`` and any other
-  ``/v1/*`` path (deny by default, so a new endpoint is never accidentally public). Keys come
-  from ``FRE_API_KEYS``.
+* ``score``: scoring endpoints under ``/v1/*`` and ``/v2/*`` (deny by default, so a new
+  endpoint is never accidentally public). Keys come from ``FRE_API_KEYS``.
 * ``labels``: ``POST /v1/labels``. Keys come from ``FRE_LABEL_API_KEYS``; when that is unset
   the ``score`` keys are accepted instead. Giving the labelling job its own keys means a
   payment client that can score cannot also post fraud labels, which would otherwise let it
@@ -36,7 +35,7 @@ from .limits import ASGIApp, Receive, Scope, Send
 
 MIN_KEY_LENGTH = 16
 MAX_KEY_LENGTH = 256
-PROTECTED_PREFIX = "/v1/"
+PROTECTED_PREFIXES = ("/v1/", "/v2/")
 _REALM = b'Bearer realm="fraud-engine"'
 
 
@@ -70,7 +69,7 @@ def validate_keys(name: str, keys: Iterable[str]) -> None:
 
 def scope_for_path(path: str) -> AuthScope | None:
     """The scope a request path needs, or ``None`` if the path is never authenticated."""
-    if not path.startswith(PROTECTED_PREFIX):
+    if not path.startswith(PROTECTED_PREFIXES):
         return None
     if path.rstrip("/") == "/v1/labels":
         return AuthScope.LABELS
@@ -128,7 +127,7 @@ class ApiKeyAuth:
     def render(self) -> list[str]:
         with self._lock:
             lines = [
-                "# HELP fre_auth_failures_total Rejected /v1 requests by scope and reason.",
+                "# HELP fre_auth_failures_total Rejected /v1 and /v2 requests by scope and reason.",
                 "# TYPE fre_auth_failures_total counter",
             ]
             for s in AuthScope:
@@ -167,7 +166,7 @@ def presented_key(scope: Scope) -> str | None:
 
 
 class ApiKeyMiddleware:
-    """Reject ``/v1/*`` requests without a valid key for their scope with ``401``."""
+    """Reject ``/v1/*`` and ``/v2/*`` requests without a valid key for their scope with ``401``."""
 
     def __init__(self, app: ASGIApp, auth: ApiKeyAuth) -> None:
         self.app = app
