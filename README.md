@@ -625,6 +625,7 @@ make lint typecheck
 | `test_state_redis_async.py` | Async Redis velocity client (`redis.asyncio`, fakeredis): byte-identical keys and snapshots vs the sync client (Lua and `WATCH`), interleaved sync/async writers sharing state, atomic concurrent bursts, `WATCH` retries/give-up, engine async path == sync path, `FRE_SCORE_EXECUTION=async` API (replay, `409`, in-flight duplicate claimed off the loop, claim released on failure, fail-fast without Redis) |
 | `test_score_execution.py` | `FRE_SCORE_EXECUTION`: mode resolution from the live backends, scoring on/off the event loop, identical responses inline vs threadpool, in-flight duplicates waiting off the loop, fail-fast `inline` + Redis |
 | `test_idempotency_redis.py` | Shared idempotency (fakeredis): cross-replica replay and `409`, waiting duplicates, lease expiry/takeover, TTL, two API replicas recording velocity once |
+| `test_idempotency_redis_async.py` | Async Redis idempotency client (`redis.asyncio`, fakeredis): replays/conflicts across sync and async clients, byte-compatible entries, waiting duplicates that don't block the loop, lease takeover, `WATCH` retries/give-up, `FRE_SCORE_EXECUTION=async` + `FRE_IDEMPOTENCY_BACKEND=redis` API with no worker-pool use, async and threadpool replicas sharing replays, `503` on an in-flight duplicate |
 | `test_rules.py` | Each rule, capping, ordering, configurable thresholds |
 | `test_model.py` | Contributions sum to the logit, persistence, schema guards |
 | `test_trees.py` | Gradient-boosted trees: TreeSHAP equals brute-force Shapley values, additivity, scikit-learn export parity, artifact validation, loader dispatch, serving + shadowing |
@@ -683,7 +684,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_MODEL_WEIGHT` | `0.6` | Blend weight of the model vs rules |
 | `FRE_RULES_FLOOR` | `0` | Rules as a hard floor under the blend: `risk ≥ floor × rules_score` (0-1) |
 | `FRE_EXPLAIN_MODE` | `all` | `all`: model explanations on every response. `flagged`: only on `REVIEW` / `BLOCK` (scores and decisions unchanged; much cheaper with a GBT model) |
-| `FRE_SCORE_EXECUTION` | `auto` | Where `POST /v1/score` runs: `inline` on the event loop (no worker-thread hop; in-memory backends only, refused at startup with Redis), `threadpool` in Starlette's worker pool, `auto` = `inline` when the velocity and idempotency stores are both in memory, else `threadpool`; `async` (opt-in) awaits the Redis velocity round trip on the loop with a `redis.asyncio` client (same keys and Lua script as the blocking client) and needs `FRE_VELOCITY_BACKEND=redis` with in-memory or disabled idempotency, refused at startup otherwise. Reported on `/ready` |
+| `FRE_SCORE_EXECUTION` | `auto` | Where `POST /v1/score` runs: `inline` on the event loop (no worker-thread hop; in-memory backends only, refused at startup with Redis), `threadpool` in Starlette's worker pool, `auto` = `inline` when the velocity and idempotency stores are both in memory, else `threadpool`; `async` (opt-in) awaits the Redis velocity round trip on the loop with a `redis.asyncio` client (same keys and Lua script as the blocking client) and needs `FRE_VELOCITY_BACKEND=redis`, refused at startup otherwise; with `FRE_IDEMPOTENCY_BACKEND=redis` the idempotency claim/completion is awaited through a `redis.asyncio` client too (same entries as the blocking client). Reported on `/ready` |
 | `FRE_VELOCITY_WINDOW_STEPS` | `24` | Velocity look-back (PaySim steps = hours) |
 | `FRE_HIGH_AMOUNT_THRESHOLD` | `200000` | R003 threshold |
 | `FRE_MAX_BATCH_SIZE` | `1000` | Batch endpoint limit |
@@ -722,10 +723,13 @@ are in [docs/cicd.md](docs/cicd.md).
 │   ├── features.py        Shared online/offline feature code
 │   ├── state.py           Point-in-time VelocityStore + backend factory
 │   ├── state_redis.py     Redis-backed VelocityStore (optional extra)
+│   ├── state_redis_async.py  redis.asyncio velocity client (FRE_SCORE_EXECUTION=async)
 │   ├── idempotency.py     Per-transaction_id replay cache + backend factory
 │   ├── execution.py       Inline (event-loop) vs threadpool /v1/score execution
 │   ├── idempotency_redis.py  Shared Redis idempotency store (optional extra)
-│   ├── rules.py           Retrospective rulebook R001–R008\n│   ├── preauth_rules.py   Decision-time v2 rulebook P001–P006
+│   ├── idempotency_redis_async.py  redis.asyncio idempotency client (FRE_SCORE_EXECUTION=async)
+│   ├── rules.py           Retrospective rulebook R001–R008
+│   ├── preauth_rules.py   Decision-time v2 rulebook P001–P006
 │   ├── model.py           Pure-Python logistic baseline + exact explanations
 │   ├── trees.py           Pure-Python gradient-boosted trees + exact TreeSHAP
 │   ├── artifacts.py       Model artifact loader (dispatch on model_type)
@@ -774,13 +778,13 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Isolated pre-authorisation v2 rules endpoint with strict request schema, separate velocity/idempotency namespaces and a published rulebook (`POST /v2/score`, `GET /v2/rules`)
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
-- [ ] Latency
+- [x] Latency
   - [x] Pure ASGI request-id middleware (drops `BaseHTTPMiddleware` from the hot path) and explanations only for flagged decisions (`FRE_EXPLAIN_MODE=flagged`)
-  - [ ] Async `/v1/score`
+  - [x] Async `/v1/score`
     - [x] In-memory state: scored inline on the event loop, no worker-thread hop; a duplicate id still in flight waits in the pool, never on the loop (`FRE_SCORE_EXECUTION=auto|inline|threadpool`)
-    - [ ] Async Redis clients for the shared velocity / idempotency backends
+    - [x] Async Redis clients for the shared velocity / idempotency backends
       - [x] Velocity: `AsyncRedisVelocityStore` (`redis.asyncio`, byte-identical keys/Lua script, sync and async writers share state) and `FRE_SCORE_EXECUTION=async` for `/v1/score` with in-memory idempotency
-      - [ ] Idempotency: async client for the shared Redis idempotency store, so `async` also covers `FRE_IDEMPOTENCY_BACKEND=redis`
+      - [x] Idempotency: `AsyncRedisIdempotencyStore` (`redis.asyncio`, same entries/lease/token CAS as the blocking client, shared counters), so `async` also covers `FRE_IDEMPOTENCY_BACKEND=redis` with no worker-pool hop
   - [x] Single-round-trip Redis velocity update (Lua script instead of `WATCH`/`MULTI` retries; `FRE_REDIS_VELOCITY_ATOMIC=lua|watch`)
 
 ## Acknowledgements

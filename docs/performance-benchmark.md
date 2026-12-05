@@ -41,8 +41,10 @@ With `FRE_VELOCITY_BACKEND=redis`, `auto` uses the worker pool, so every request
 thread hop *and* holds a pool slot for the whole Redis round trip; concurrency per process
 is capped by the pool's capacity limiter. `async` awaits the round trip on the event loop
 instead (`AsyncRedisVelocityStore`, `redis.asyncio`), and runs the CPU part of scoring
-inline. It currently requires in-memory (or disabled) idempotency, because the shared Redis
-idempotency store has only a blocking client so far. Responses and Redis state are identical
+inline. With `FRE_IDEMPOTENCY_BACKEND=redis` the idempotency claim and completion are
+awaited too (`AsyncRedisIdempotencyStore`), so the request never leaves the loop; that adds
+the same two Redis round trips per scored request as the blocking client (a `SET NX` claim
+and a `WATCH`/`MULTI` completion) and has not been benchmarked separately yet. Responses and Redis state are identical
 to the sync client (tested on fakeredis, and run against a real Redis below). Keep the same
 Redis Cluster caveat (orig, dest and sequence keys on one node).
 

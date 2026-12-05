@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from .config import Settings
 
 __all__ = [
+    "AsyncIdempotencyBackend",
     "ClaimInFlightError",
     "IdempotencyBackend",
     "IdempotencyCache",
@@ -117,6 +118,19 @@ class IdempotencyBackend(Protocol):
     def release(self, transaction_id: str) -> None: ...
 
     def render(self) -> list[str]: ...
+
+
+@runtime_checkable
+class AsyncIdempotencyBackend(Protocol):
+    """Event-loop counterpart of :class:`IdempotencyBackend` (e.g.
+    :class:`~fraud_engine.idempotency_redis_async.AsyncRedisIdempotencyStore`): the same
+    claim / complete / release contract, with awaitable calls."""
+
+    async def claim(self, transaction_id: str, payload_fingerprint: str) -> Lookup: ...
+
+    async def complete(self, transaction_id: str, result: RiskResult) -> None: ...
+
+    async def release(self, transaction_id: str) -> None: ...
 
 
 @dataclass
