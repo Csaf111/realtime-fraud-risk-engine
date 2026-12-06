@@ -47,7 +47,7 @@ from .schemas import (
     Transaction,
 )
 from .scoring import RiskEngine, ScoredTransaction
-from .state import AsyncVelocityBackend, VelocityStore, snapshot_and_record
+from .state import AsyncVelocityBackend, VelocitySnapshot, VelocityStore, snapshot_and_record
 from .state_redis import RedisVelocityStore
 from .state_redis_async import AsyncRedisVelocityStore
 
@@ -204,36 +204,12 @@ async def _score_served_async_shared(
     return scored.result, False
 
 
-def _score_preauth_served(
-    eng: RiskEngine,
-    cache: IdempotencyBackend | None,
-    txn: PreAuthTransaction,
-    settings: Settings,
-) -> tuple[RiskResult, bool]:
-    """Score a v2 transaction once, with a namespace separate from the legacy v1 path.
+def _preauth_cache_key(txn: PreAuthTransaction) -> tuple[str, str]:
+    """The namespaced idempotency key and payload fingerprint for a v2 transaction."""
+    return f"v2:{txn.transaction_id}", fingerprint(txn.model_dump(mode="json"))
 
-    The v2 account keys and idempotency keys are namespaced so a retrospective v1 replay
-    cannot contaminate pre-authorisation velocity or collide with a v2 transaction id.
-    """
-    txn_id = txn.transaction_id
-    cache_key = f"v2:{txn_id}"
 
-    def score_once() -> RiskResult:
-        velocity = snapshot_and_record(
-            eng.store,
-            f"v2:{txn.nameOrig}",
-            f"v2:{txn.nameDest}",
-            txn.step,
-            txn.amount,
-        )
-        return score_preauth(
-            txn,
-            velocity,
-            review_threshold=settings.review_threshold,
-            block_threshold=settings.block_threshold,
-            high_amount_threshold=settings.high_amount_threshold,
-        )
-
+def _require_preauth_idempotency(cache: IdempotencyBackend | None) -> IdempotencyBackend:
     if cache is None:
         raise HTTPException(
             status_code=503,
@@ -241,31 +217,127 @@ def _score_preauth_served(
                 "Idempotency is required for /v2/score; configure a non-zero idempotency capacity"
             ),
         )
+    return cache
 
-    try:
-        lookup = cache.claim(cache_key, fingerprint(txn.model_dump(mode="json")))
-    except IdempotencyConflictError as exc:
-        raise HTTPException(
+
+def _preauth_claim_error(exc: Exception, txn_id: str) -> HTTPException:
+    """Map an idempotency claim failure to the v2 error contract (409 / 503)."""
+    if isinstance(exc, IdempotencyConflictError):
+        return HTTPException(
             status_code=409,
             detail=f"transaction_id {txn_id!r} was already scored with a different payload",
-        ) from exc
-    except TimeoutError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"transaction_id {txn_id!r} is still being scored",
-            headers={"retry-after": "1"},
-        ) from exc
+        )
+    return HTTPException(
+        status_code=503,
+        detail=f"transaction_id {txn_id!r} is still being scored",
+        headers={"retry-after": "1"},
+    )
+
+
+def _preauth_result(
+    txn: PreAuthTransaction, velocity: VelocitySnapshot, settings: Settings
+) -> RiskResult:
+    """Evaluate the v2 rulebook on a prior-only velocity snapshot (pure CPU, no I/O)."""
+    return score_preauth(
+        txn,
+        velocity,
+        review_threshold=settings.review_threshold,
+        block_threshold=settings.block_threshold,
+        high_amount_threshold=settings.high_amount_threshold,
+    )
+
+
+def _score_preauth_served(
+    eng: RiskEngine,
+    cache: IdempotencyBackend | None,
+    txn: PreAuthTransaction,
+    settings: Settings,
+    nowait: bool = False,
+) -> tuple[RiskResult, bool]:
+    """Score a v2 transaction once, with a namespace separate from the legacy v1 path.
+
+    The v2 account keys and idempotency keys are namespaced so a retrospective v1 replay
+    cannot contaminate pre-authorisation velocity or collide with a v2 transaction id.
+
+    ``nowait`` (inline execution on the event loop, in-memory idempotency only) raises
+    :class:`ClaimInFlightError` instead of waiting for a concurrent duplicate; nothing has
+    been recorded at that point, so the caller can retry in a worker thread.
+    """
+    idem = _require_preauth_idempotency(cache)
+    cache_key, fp = _preauth_cache_key(txn)
+    try:
+        if nowait:
+            assert isinstance(idem, IdempotencyCache)
+            lookup = idem.claim_nowait(cache_key, fp)
+        else:
+            lookup = idem.claim(cache_key, fp)
+    except (IdempotencyConflictError, TimeoutError) as exc:
+        raise _preauth_claim_error(exc, txn.transaction_id) from exc
 
     if lookup.status is LookupStatus.REPLAY:
         assert lookup.result is not None
         return lookup.result, True
 
     try:
-        result = score_once()
+        velocity = snapshot_and_record(
+            eng.store, f"v2:{txn.nameOrig}", f"v2:{txn.nameDest}", txn.step, txn.amount
+        )
+        result = _preauth_result(txn, velocity, settings)
     except BaseException:
-        cache.release(cache_key)
+        idem.release(cache_key)
         raise
-    cache.complete(cache_key, result)
+    idem.complete(cache_key, result)
+    return result, False
+
+
+async def _score_preauth_served_async(
+    cache: IdempotencyBackend | None,
+    txn: PreAuthTransaction,
+    settings: Settings,
+    store: AsyncVelocityBackend,
+    async_cache: AsyncIdempotencyBackend | None = None,
+) -> tuple[RiskResult, bool]:
+    """:func:`_score_preauth_served` for ``FRE_SCORE_EXECUTION=async``.
+
+    Same ``v2:`` namespaces, idempotency and error contract; the velocity round trip is
+    awaited on ``store`` (a ``redis.asyncio`` client sharing keys with the engine's sync
+    store). With a shared Redis idempotency store, ``async_cache`` is its event-loop client
+    and every claim/completion is awaited; otherwise ``cache`` is in memory and a duplicate
+    still in flight waits for its claim in the worker pool, never on the loop.
+    """
+    idem = _require_preauth_idempotency(cache)
+    cache_key, fp = _preauth_cache_key(txn)
+    try:
+        if async_cache is not None:
+            lookup = await async_cache.claim(cache_key, fp)
+        else:
+            assert isinstance(idem, IdempotencyCache)
+            try:
+                lookup = idem.claim_nowait(cache_key, fp)
+            except ClaimInFlightError:
+                lookup = await run_in_threadpool(idem.claim, cache_key, fp)
+    except (IdempotencyConflictError, TimeoutError) as exc:
+        raise _preauth_claim_error(exc, txn.transaction_id) from exc
+
+    if lookup.status is LookupStatus.REPLAY:
+        assert lookup.result is not None
+        return lookup.result, True
+
+    try:
+        velocity = await store.snapshot_and_record(
+            f"v2:{txn.nameOrig}", f"v2:{txn.nameDest}", txn.step, txn.amount
+        )
+        result = _preauth_result(txn, velocity, settings)
+    except BaseException:
+        if async_cache is not None:
+            await async_cache.release(cache_key)
+        else:
+            idem.release(cache_key)
+        raise
+    if async_cache is not None:
+        await async_cache.complete(cache_key, result)
+    else:
+        idem.complete(cache_key, result)
     return result, False
 
 
@@ -520,20 +592,39 @@ def create_app(
         return result
 
     @app.post("/v2/score", response_model=RiskResult, tags=["scoring"])
-    def score_v2(txn: PreAuthTransaction, request: Request, response: Response) -> RiskResult:
+    async def score_v2(txn: PreAuthTransaction, request: Request, response: Response) -> RiskResult:
         """Score with the isolated pre-authorisation rules baseline.
 
         This endpoint rejects post-event fields, uses a separate velocity namespace and
-        replays transaction_id retries without recording velocity a second time.
+        replays transaction_id retries without recording velocity a second time. It runs
+        where ``FRE_SCORE_EXECUTION`` says, exactly like ``/v1/score``.
         """
         m: Metrics = request.app.state.metrics
         m.request("score_v2")
-        result, replayed = _score_preauth_served(
-            request.app.state.engine,
-            request.app.state.idempotency,
-            txn,
-            settings,
-        )
+        eng: RiskEngine = request.app.state.engine
+        cache: IdempotencyBackend | None = request.app.state.idempotency
+        mode = request.app.state.score_execution
+        if mode is ScoreExecution.INLINE:
+            # In-memory backends only: no I/O on this path, so skip the worker-thread hop.
+            try:
+                result, replayed = _score_preauth_served(eng, cache, txn, settings, nowait=True)
+            except ClaimInFlightError:
+                # A duplicate id is mid-scoring in another request: wait for it off the loop.
+                result, replayed = await run_in_threadpool(
+                    _score_preauth_served, eng, cache, txn, settings
+                )
+        elif mode is ScoreExecution.ASYNC:
+            result, replayed = await _score_preauth_served_async(
+                cache,
+                txn,
+                settings,
+                request.app.state.async_velocity,
+                request.app.state.async_idempotency,
+            )
+        else:
+            result, replayed = await run_in_threadpool(
+                _score_preauth_served, eng, cache, txn, settings
+            )
         if replayed:
             response.headers["x-idempotent-replay"] = "true"
         return result
