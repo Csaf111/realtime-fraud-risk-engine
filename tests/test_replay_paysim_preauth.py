@@ -11,8 +11,12 @@ from scripts.replay_paysim_preauth import build_request, evaluate, run, tokenise
 class ReplayContractTests(unittest.TestCase):
     def setUp(self):
         self.row = {
-            "step": "7", "type": "TRANSFER", "amount": "125.50",
-            "nameOrig": "C100", "oldbalanceOrg": "500.00", "nameDest": "C200",
+            "step": "7",
+            "type": "TRANSFER",
+            "amount": "125.50",
+            "nameOrig": "C100",
+            "oldbalanceOrg": "500.00",
+            "nameDest": "C200",
             "newbalanceOrig": "374.50", "oldbalanceDest": "0", "newbalanceDest": "125.50",
             "isFraud": "1", "isFlaggedFraud": "0",
         }
@@ -33,7 +37,13 @@ class ReplayContractTests(unittest.TestCase):
         self.assertNotEqual(first, tokenise("C100", b"different-key-with-at-least-32-bytes"))
 
     def test_invalid_numeric_and_type_values_are_rejected(self):
-        for field, value in (("amount", "nan"), ("oldbalanceOrg", "-1"), ("step", "-2"), ("type", "UNKNOWN")):
+        invalid_values = (
+            ("amount", "nan"),
+            ("oldbalanceOrg", "-1"),
+            ("step", "-2"),
+            ("type", "UNKNOWN"),
+        )
+        for field, value in invalid_values:
             with self.subTest(field=field):
                 with self.assertRaises(ValueError):
                     build_request({**self.row, field: value}, 2, self.key)
@@ -65,7 +75,10 @@ class ReplayContractTests(unittest.TestCase):
                 self.assertNotIn("newbalanceOrig", payload)
                 return {"decision": "REVIEW", "risk_score": 0.6, "model_version": "rules-v2"}
 
-            with patch("scripts.replay_paysim_preauth.post_score", side_effect=fake_score):
+            with patch(
+                "scripts.replay_paysim_preauth.post_score",
+                side_effect=fake_score,
+            ):
                 report = run(source, output, "http://localhost:8000", None, self.key, None)
             self.assertEqual(report["transactions"], 1)
             self.assertEqual(report["recall"], 1.0)
@@ -81,7 +94,10 @@ class ReplayContractTests(unittest.TestCase):
                 writer.writeheader()
                 writer.writerow(self.row)
                 writer.writerow({**self.row, "step": "6"})
-            with patch("scripts.replay_paysim_preauth.post_score", return_value={"decision": "APPROVE"}):
+            with patch(
+                "scripts.replay_paysim_preauth.post_score",
+                return_value={"decision": "APPROVE"},
+            ):
                 with self.assertRaisesRegex(ValueError, "not ordered"):
                     run(source, output, "http://localhost:8000", None, self.key, None)
 
