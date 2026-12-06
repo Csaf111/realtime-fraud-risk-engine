@@ -156,7 +156,9 @@ def run(input_path: Path, output_path: Path, endpoint: str, api_key: str | None,
     report = evaluate(labels_and_flags)
     report["decisions"] = dict(sorted(counts.items()))
     report["source"] = input_path.name
-    report["scoring_endpoint"] = endpoint.rstrip("/") + "/v2/score"
+    report["scoring_endpoint"] = (
+        endpoint.rstrip("/") + "/v2/score"
+    )
     return report
 
 
@@ -172,9 +174,18 @@ def main() -> None:
         parser.error("--limit must be positive")
     key = os.getenv("FRE_REPLAY_HMAC_KEY")
     if not key or len(key) < 32:
-        parser.error("FRE_REPLAY_HMAC_KEY must be set to at least 32 characters")
+        parser.error(
+            "FRE_REPLAY_HMAC_KEY must be set to at least 32 characters"
+        )
     try:
-        report = run(args.csv, args.output, args.endpoint, os.getenv("FRE_API_KEY"), key.encode(), args.limit)
+        report = run(
+            args.csv,
+            args.output,
+            args.endpoint,
+            os.getenv("FRE_API_KEY"),
+            key.encode(),
+            args.limit,
+        )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"replay failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
