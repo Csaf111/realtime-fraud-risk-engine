@@ -103,6 +103,20 @@ delayed-label metrics because the v2 rules-only scorer is a different
 decision system. Idempotency cache metrics are shared and include both
 versions.
 
+## Execution mode
+
+`/v2/score` honours `FRE_SCORE_EXECUTION` exactly like `/v1/score`. With
+in-memory velocity and idempotency (`auto` / `inline`) the rules run inline
+on the event loop with no worker-thread hop; a duplicate `transaction_id`
+still in flight waits for its claim in the worker pool, never on the loop.
+`threadpool` keeps the blocking path. `async` (Redis velocity) awaits the
+`v2:`-namespaced snapshot-and-record, and with `FRE_IDEMPOTENCY_BACKEND=redis`
+the `v2:` idempotency claim and completion, on `redis.asyncio` clients that
+share keys with the blocking clients. The mode changes only where the code
+runs: namespaces, the prior-only snapshot, the rulebook and the `409` / `503`
+contract are identical, and responses are byte-for-byte equal across modes
+(`tests/test_preauth_execution.py`).
+
 ## Limitations and release gates
 
 - The rules are deterministic heuristics, not a trained or calibrated model.

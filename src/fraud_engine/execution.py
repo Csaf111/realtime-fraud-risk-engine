@@ -1,4 +1,4 @@
-"""Where ``POST /v1/score`` runs the engine: on the event loop, or in a worker thread.
+"""Where ``POST /v1/score`` and ``POST /v2/score`` run: on the event loop, or in a worker thread.
 
 A plain ``def`` FastAPI endpoint is dispatched to Starlette's worker-thread pool on every
 request. For a per-request cost measured in tens of microseconds (the rules-only and
@@ -30,9 +30,14 @@ So ``/v1/score`` is an ``async`` endpoint with two execution modes:
   concurrent duplicate are awaited through a ``redis.asyncio`` client too
   (:class:`~fraud_engine.idempotency_redis_async.AsyncRedisIdempotencyStore`, same entries
   as the blocking client). ``auto`` never picks ``async``. ``/ready`` keeps pinging the
-  blocking clients, which use the same ``FRE_REDIS_URL``; ``/v1/score/batch`` and
-  ``/v2/score`` keep using them too (each pair of clients shares one key layout, and every
-  update is atomic in Redis, so they can interleave).
+  blocking clients, which use the same ``FRE_REDIS_URL``; ``/v1/score/batch`` keeps using
+  them too (each pair of clients shares one key layout, and every update is atomic in
+  Redis, so they can interleave).
+
+``/v2/score`` (pre-authorisation rules) follows the same resolved mode: inline on the loop
+with in-memory state (non-blocking claim, pool fallback for an in-flight duplicate),
+``threadpool``, or ``async`` with the ``v2:``-namespaced velocity update and idempotency
+claim awaited on the ``redis.asyncio`` clients.
 
 ``FRE_SCORE_EXECUTION=auto`` (default) resolves from the *live* backends at startup:
 ``inline`` when both stores are in memory (or idempotency is disabled), else
