@@ -25,7 +25,13 @@ from .config import Settings
 from .features import compute_features
 from .rules import DEFAULT_RULES, Rule, RuleContext, evaluate_rules
 from .schemas import Decision, FeatureContribution, RiskResult, RuleHit, Transaction
-from .state import VelocityBackend, build_velocity_store, snapshot_and_record
+from .state import (
+    AsyncVelocityBackend,
+    VelocityBackend,
+    VelocitySnapshot,
+    build_velocity_store,
+    snapshot_and_record,
+)
 from .thresholds import blend_risk, rules_floor_binds
 
 log = logging.getLogger(__name__)
@@ -162,6 +168,38 @@ class RiskEngine:
             )
         else:
             velocity = self.store.snapshot(name_orig, name_dest, step)
+        return self._score_from_velocity(data, velocity, step, start)
+
+    async def score_detailed_async(
+        self,
+        txn: Transaction | Mapping[str, Any],
+        store: AsyncVelocityBackend,
+        update_state: bool = True,
+    ) -> ScoredTransaction:
+        """:meth:`score_detailed` with the velocity round trip awaited on ``store``.
+
+        ``store`` must address the same state as :attr:`store` (for example an
+        :class:`~fraud_engine.state_redis_async.AsyncRedisVelocityStore` mirroring the sync
+        Redis store). Only *where* the velocity I/O waits changes: the snapshot is taken
+        before the event is recorded, atomically, and everything after it (features, rules,
+        model, explanations, shadow) is the same code as the sync path, so results are
+        identical.
+        """
+        start = time.perf_counter()
+        data: Mapping[str, Any] = txn.model_dump() if isinstance(txn, Transaction) else txn
+        name_orig, name_dest, step = data["nameOrig"], data["nameDest"], int(data["step"])
+        if update_state:
+            velocity = await store.snapshot_and_record(
+                name_orig, name_dest, step, float(data["amount"])
+            )
+        else:
+            velocity = await store.snapshot(name_orig, name_dest, step)
+        return self._score_from_velocity(data, velocity, step, start)
+
+    def _score_from_velocity(
+        self, data: Mapping[str, Any], velocity: VelocitySnapshot, step: int, start: float
+    ) -> ScoredTransaction:
+        """Features -> rules -> model -> result, from a point-in-time velocity snapshot."""
         features = compute_features(data, velocity)
         if self.feature_observer is not None:
             self._observe_features(features)

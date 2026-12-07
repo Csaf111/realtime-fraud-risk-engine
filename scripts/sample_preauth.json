@@ -1,0 +1,9 @@
+{
+  "transaction_id": "demo-preauth-001",
+  "step": 10,
+  "type": "TRANSFER",
+  "amount": 1000.0,
+  "nameOrig": "C100000001",
+  "available_balance": 2500.0,
+  "nameDest": "C200000002"
+}
