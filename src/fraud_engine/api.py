@@ -5,7 +5,10 @@ Run locally:  uvicorn fraud_engine.api:app --reload
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
+from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from typing import Any, Protocol, runtime_checkable
 
@@ -362,8 +365,33 @@ class _Pingable(Protocol):
     def ping(self) -> None: ...
 
 
-def _check_dependencies(app: FastAPI) -> dict[str, str]:
+async def _ping(backend: _Pingable) -> None:
+    """Ping one backend without blocking the event loop: a ``redis.asyncio`` client is
+    awaited on the loop, a blocking client is pinged in the worker pool."""
+    if inspect.iscoroutinefunction(backend.ping):
+        await backend.ping()
+    else:
+        await run_in_threadpool(backend.ping)
+
+
+async def _probe(name: str, ping: Awaitable[None], timeout_s: float) -> str:
+    try:
+        await asyncio.wait_for(ping, timeout_s)
+    except Exception as exc:
+        log.warning("Readiness check failed for %s: %r", name, exc)
+        return f"error: {type(exc).__name__}"
+    return "ok"
+
+
+async def _check_dependencies(app: FastAPI, timeout_s: float) -> dict[str, str]:
     """Ping every shared backend (Redis velocity / idempotency store) the replica needs.
+
+    With ``FRE_SCORE_EXECUTION=async`` the ``redis.asyncio`` clients that actually serve
+    ``/v1/score`` and ``/v2/score`` are pinged too (``async_velocity_store``,
+    ``async_idempotency_store``): they hold their own connection pools, so the blocking
+    clients answering says nothing about them. Pings run concurrently and each is bounded
+    by ``timeout_s``, so a hung backend yields ``error: TimeoutError`` instead of a hung
+    probe.
 
     In-process backends have nothing to ping and are omitted. A failed ping is reported as
     ``"error: <ExceptionType>"`` only: the exception text (which can carry hostnames or
@@ -372,19 +400,14 @@ def _check_dependencies(app: FastAPI) -> dict[str, str]:
     backends: dict[str, Any] = {
         "velocity_store": app.state.engine.store,
         "idempotency_store": app.state.idempotency,
+        "async_velocity_store": getattr(app.state, "async_velocity", None),
+        "async_idempotency_store": getattr(app.state, "async_idempotency", None),
     }
-    checks: dict[str, str] = {}
-    for name, backend in backends.items():
-        if not isinstance(backend, _Pingable):
-            continue
-        try:
-            backend.ping()
-        except Exception as exc:
-            log.warning("Readiness check failed for %s: %r", name, exc)
-            checks[name] = f"error: {type(exc).__name__}"
-        else:
-            checks[name] = "ok"
-    return checks
+    pingable = {n: b for n, b in backends.items() if isinstance(b, _Pingable)}
+    results = await asyncio.gather(
+        *(_probe(name, _ping(b), timeout_s) for name, b in pingable.items())
+    )
+    return dict(zip(pingable, results, strict=True))
 
 
 def _drift_monitor(settings: Settings) -> DriftMonitor | None:
@@ -524,12 +547,13 @@ def create_app(
         tags=["ops"],
         responses={503: {"description": "A shared backend (e.g. Redis) is unreachable"}},
     )
-    def ready(request: Request) -> Any:
+    async def ready(request: Request) -> Any:
         """Readiness: the engine (and model, if configured) is loaded and every shared
-        backend answers a ping. Returns ``503`` with ``status: not_ready`` otherwise, so a
-        load balancer stops routing to a replica that would fail every scoring request."""
+        backend answers a ping within ``FRE_READY_TIMEOUT_S``. Returns ``503`` with
+        ``status: not_ready`` otherwise, so a load balancer stops routing to a replica that
+        would fail every scoring request."""
         eng: RiskEngine = request.app.state.engine
-        checks = _check_dependencies(request.app)
+        checks = await _check_dependencies(request.app, settings.ready_timeout_s)
         healthy = all(v == "ok" for v in checks.values())
         body: dict[str, Any] = {
             "status": "ready" if healthy else "not_ready",
