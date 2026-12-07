@@ -90,7 +90,7 @@ Interactive docs live at `/docs` (Swagger) and `/redoc`.
 | `POST` | `/v2/score` | Pre-authorisation rules-only scoring under a separate request contract |
 | `GET` | `/v2/rules` | The pre-authorisation rulebook (P001–P006) |
 | `GET` | `/health` | Liveness |
-| `GET` | `/ready` | Readiness + mode (`rules-only` / `rules+model`) + model version; pings Redis backends and returns `503` if one is unreachable |
+| `GET` | `/ready` | Readiness + mode (`rules-only` / `rules+model`) + model version; pings Redis backends (including the `redis.asyncio` clients in `async` mode, each bounded by `FRE_READY_TIMEOUT_S`) and returns `503` if one is unreachable |
 | `GET` | `/metrics` | Prometheus-format counters, latency histogram, per-rule hits, score histogram |
 
 The separate [pre-authorisation v2 contract](docs/preauthorisation-v2.md) accepts only initiation-time facts and prior velocity; it rejects post-event balances and labels. It is rules-only, uses isolated velocity/idempotency namespaces, and is not a calibrated fraud probability. A non-empty transaction ID and an enabled idempotency backend are required; if idempotency is disabled, v2 returns `503`.
@@ -120,7 +120,12 @@ curl -s -X POST localhost:8000/v1/score -H "x-api-key: $FRE_API_KEYS" \
 when `FRE_VELOCITY_BACKEND=redis` or `FRE_IDEMPOTENCY_BACKEND=redis`, it pings each Redis
 backend on every call, reports `"dependencies": {"velocity_store": "ok", ...}`, and answers
 `503` with `"status": "not_ready"` while any of them is unreachable, so a load balancer stops
-sending a replica requests it would fail. It recovers on its own once Redis is back. Failures
+sending a replica requests it would fail. With `FRE_SCORE_EXECUTION=async` the `redis.asyncio`
+clients that actually serve scoring are probed too (`async_velocity_store`,
+`async_idempotency_store`): they have their own connection pools, so the blocking clients being
+healthy proves nothing about them. Pings run concurrently and each is cut off after
+`FRE_READY_TIMEOUT_S` (default `2`), so a hung Redis reports `error: TimeoutError` instead of
+hanging the probe past the load balancer's own timeout. It recovers on its own once Redis is back. Failures
 are reported as `error: <ExceptionType>` only; the full error (which may include the Redis
 host) goes to the log, never to the response.
 
@@ -624,6 +629,7 @@ make lint typecheck
 | `test_state_redis.py` | Redis backend (fakeredis): same window semantics, parity with in-memory, shared state across replicas, namespacing |
 | `test_state_redis_async.py` | Async Redis velocity client (`redis.asyncio`, fakeredis): byte-identical keys and snapshots vs the sync client (Lua and `WATCH`), interleaved sync/async writers sharing state, atomic concurrent bursts, `WATCH` retries/give-up, engine async path == sync path, `FRE_SCORE_EXECUTION=async` API (replay, `409`, in-flight duplicate claimed off the loop, claim released on failure, fail-fast without Redis) |
 | `test_score_execution.py` | `FRE_SCORE_EXECUTION`: mode resolution from the live backends, scoring on/off the event loop, identical responses inline vs threadpool, in-flight duplicates waiting off the loop, fail-fast `inline` + Redis |
+| `test_readiness.py` | `/ready`: Redis outage → `503` and recovery, only configured backends probed, no secrets in the body, `async` mode probing the `redis.asyncio` clients (an async-only outage still drains the replica), hung pings cut off at `FRE_READY_TIMEOUT_S`, pings concurrent, timeout validation |
 | `test_preauth_execution.py` | `FRE_SCORE_EXECUTION` for `POST /v2/score`: v2 velocity recorded on/off the loop per mode, `async` awaiting Redis with no worker-pool use, byte-identical v2 responses across inline / threadpool / async (memory and Redis idempotency), `v2:` namespace kept, `503` without idempotency, in-flight duplicates waiting off the loop, claims released on failure |
 | `test_idempotency_redis.py` | Shared idempotency (fakeredis): cross-replica replay and `409`, waiting duplicates, lease expiry/takeover, TTL, two API replicas recording velocity once |
 | `test_idempotency_redis_async.py` | Async Redis idempotency client (`redis.asyncio`, fakeredis): replays/conflicts across sync and async clients, byte-compatible entries, waiting duplicates that don't block the loop, lease takeover, `WATCH` retries/give-up, `FRE_SCORE_EXECUTION=async` + `FRE_IDEMPOTENCY_BACKEND=redis` API with no worker-pool use, async and threadpool replicas sharing replays, `503` on an in-flight duplicate |
@@ -691,6 +697,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_MAX_BATCH_SIZE` | `1000` | Batch endpoint limit |
 | `FRE_MAX_BODY_BYTES` | `2097152` | Max request body (bytes), enforced before JSON parsing: oversized `Content-Length` or streamed bodies get `413`, malformed `Content-Length` gets `400`. Must fit a full batch (~300 B per transaction) |
 | `FRE_ENVIRONMENT` | `local` | Reported by `/ready` |
+| `FRE_READY_TIMEOUT_S` | `2` | Upper bound (seconds, finite, > 0) on each dependency ping made by `/ready`; a backend slower than this is reported as `error: TimeoutError` and the probe answers `503`. Keep it below the load balancer's probe timeout |
 | `FRE_VELOCITY_BACKEND` | `memory` | `memory` (per process) or `redis` (shared across replicas; needs the `redis` extra) |
 | `FRE_REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL for the `redis` backend |
 | `FRE_REDIS_KEY_PREFIX` | `fre:velocity` | Namespace for velocity keys in Redis |
@@ -775,6 +782,7 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Atomic velocity read-then-write (`snapshot_and_record`): concurrent bursts on one account can't share a stale snapshot (in-memory lock; Redis Lua script by default, or `WATCH`/`MULTI` with bounded retries)
 - [x] Shared idempotency across replicas: Redis `SET NX` claims with a lease, compare-and-set completion, TTL retention (`FRE_IDEMPOTENCY_BACKEND=redis`, `fre_idempotency_lease_lost_total`)
 - [x] Dependency-aware readiness: `/ready` pings the Redis velocity / idempotency backends and returns `503 not_ready` while one is unreachable (no secrets in the probe body)
+  - [x] Probes the `redis.asyncio` clients serving `FRE_SCORE_EXECUTION=async` too, concurrently, each ping bounded by `FRE_READY_TIMEOUT_S` (a hung Redis can't hang the probe)
 - [x] Optional API-key authentication before body parsing for v1 and v2 scoring, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
 - [x] Isolated pre-authorisation v2 rules endpoint with strict request schema, separate velocity/idempotency namespaces and a published rulebook (`POST /v2/score`, `GET /v2/rules`)
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)

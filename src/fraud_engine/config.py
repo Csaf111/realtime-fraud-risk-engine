@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -105,6 +106,9 @@ class Settings:
             the Redis velocity round trip on the loop with an ``redis.asyncio`` client; it
             requires ``velocity_backend == "redis"`` and an in-memory (or disabled)
             idempotency store. See :mod:`fraud_engine.execution`.
+        ready_timeout_s: upper bound, in seconds, on each dependency ping made by
+            ``GET /ready``. A backend that doesn't answer in time is reported as
+            ``error: TimeoutError`` (``503``) instead of hanging the probe.
     """
 
     review_threshold: float = 0.5
@@ -139,6 +143,7 @@ class Settings:
     shadow_model_sha256: str | None = None
     explain_mode: str = "all"
     score_execution: str = "auto"
+    ready_timeout_s: float = 2.0
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.review_threshold <= self.block_threshold <= 1.0:
@@ -189,6 +194,8 @@ class Settings:
             raise ValueError(f"explain_mode must be one of {sorted(EXPLAIN_MODES)}")
         if self.score_execution not in SCORE_EXECUTION_MODES:
             raise ValueError(f"score_execution must be one of {sorted(SCORE_EXECUTION_MODES)}")
+        if not (math.isfinite(self.ready_timeout_s) and self.ready_timeout_s > 0):
+            raise ValueError("ready_timeout_s must be a finite number > 0")
         validate_keys("api_keys", self.api_keys)
         validate_keys("label_api_keys", self.label_api_keys)
         self._check_pin("model_sha256", "model_path")
@@ -241,4 +248,5 @@ class Settings:
             shadow_model_sha256=os.getenv("FRE_SHADOW_MODEL_SHA256") or None,
             explain_mode=(os.getenv("FRE_EXPLAIN_MODE") or "all").strip().lower(),
             score_execution=(os.getenv("FRE_SCORE_EXECUTION") or "auto").strip().lower(),
+            ready_timeout_s=_float("FRE_READY_TIMEOUT_S", 2.0),
         )
