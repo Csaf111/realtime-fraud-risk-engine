@@ -109,6 +109,35 @@ to stderr as JSON at exit.
   downstream consumer can drop duplicates from redelivery. Flushing per record costs
   throughput; batching would need commit-after-batch-flush and is left for later.
 
+## Graceful shutdown
+
+The CLI installs a `ShutdownSignal` for SIGTERM and SIGINT (what `docker stop`, Kubernetes and
+systemd send before SIGKILL). Without it, SIGTERM kills the process wherever it is and SIGINT
+raises `KeyboardInterrupt` mid-message, so a result can be produced but its offset never
+committed (redelivered and re-scored) and the `--metrics-file` is left stale.
+
+- **First signal: finish, commit, stop.** Only a flag is set. The message in hand is scored or
+  dead-lettered, handed to its sink and committed; the loop then exits before polling again.
+  A JSONL replay (`--input`) stops before the next line the same way.
+- **Close the consumer.** `consume_and_close` always calls `consumer.close()` after the loop,
+  even if it raised, so the replica leaves the group immediately (the client runs the revoke
+  hooks, which flush side outputs) instead of the group waiting for a session timeout to
+  reassign its partitions. A failing close is logged, not raised.
+- **Flush and report.** The metrics textfile is flushed and the stats line printed; the exit
+  status is `0`.
+- **Second signal: stop waiting.** Exits at once with `128 + signum` (e.g. `143` for SIGTERM).
+  At-least-once still holds: an uncommitted message is redelivered.
+
+Shutdown latency is at most one `poll()` timeout (1 s) plus one message, well inside the
+default 30 s Kubernetes grace period. Library users wire it the same way:
+
+```python
+from fraud_engine.stream import ShutdownSignal, consume_and_close
+
+with ShutdownSignal() as shutdown:  # main thread only; previous handlers restored on exit
+    consume_and_close(processor, consumer, should_stop=shutdown)
+```
+
 ## Consumer-group rebalances
 
 In Kafka mode the CLI subscribes with a `RebalanceListener`, whose `on_assign` / `on_revoke` /
