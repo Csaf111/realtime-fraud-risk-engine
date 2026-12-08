@@ -24,6 +24,9 @@ topic. This module is the transport-agnostic core of that mode:
   away, resets the step watermark when new partitions arrive (so a lagging partition is not
   dead-lettered as "late" against another partition's progress) and exports rebalance
   counters and the assigned-partition gauge.
+* ``ShutdownSignal`` turns SIGTERM / SIGINT into a cooperative stop: the message in hand
+  is finished and committed, the consumer is closed (leaving the group promptly) and the
+  metrics textfile is flushed, instead of the process dying mid-message.
 * ``python -m fraud_engine.stream --input file.jsonl`` replays JSON lines through the
   processor and writes one result per line, handy for backfills and demos.
 
@@ -41,10 +44,12 @@ import argparse
 import json
 import logging
 import os
+import signal
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from types import FrameType
 from typing import IO, Any, Protocol
 
 from pydantic import ValidationError
@@ -336,11 +341,79 @@ class StreamProcessor:
         self.sink(result)
         return result
 
-    def run(self, messages: Iterable[bytes | str]) -> StreamStats:
-        """Process every message in order and return the running statistics."""
+    def run(
+        self,
+        messages: Iterable[bytes | str],
+        *,
+        should_stop: Callable[[], bool] = lambda: False,
+    ) -> StreamStats:
+        """Process messages in order until exhausted or ``should_stop()``; return stats.
+
+        ``should_stop`` is checked before each message, so a stop never interrupts one
+        mid-way: every message is either fully handled (scored or dead-lettered) or not
+        touched at all.
+        """
         for i, raw in enumerate(messages):
+            if should_stop():
+                break
             self.process(raw, offset=i)
         return self.stats
+
+
+# --------------------------------------------------------------------------------------
+# Graceful shutdown
+# --------------------------------------------------------------------------------------
+
+
+class ShutdownSignal:
+    """Cooperative stop flag set by SIGTERM / SIGINT; pass it as ``should_stop``.
+
+    Orchestrators (Kubernetes, systemd, ``docker stop``) send SIGTERM and wait a grace
+    period before SIGKILL. Python's defaults turn SIGINT into ``KeyboardInterrupt`` and
+    let SIGTERM kill the process outright, both of which can abandon a message between
+    "result produced" and "offset committed" (it is then redelivered and re-scored, and
+    the metrics textfile is not flushed). With this installed the first signal only sets
+    a flag: the loop finishes the message in hand, commits it and returns, so the caller
+    can close the consumer and flush metrics. A second signal means "stop waiting" and
+    exits immediately with the conventional ``128 + signum`` status.
+
+    Use as a context manager so the previous handlers are always restored. Signal
+    handlers can only be installed from the main thread.
+    """
+
+    def __init__(self, signals: Sequence[int] = (signal.SIGTERM, signal.SIGINT)) -> None:
+        if not signals:
+            raise ValueError("signals must not be empty")
+        self.signals = tuple(signals)
+        self.received: int | None = None
+        self._previous: dict[int, Any] = {}
+
+    def __call__(self) -> bool:
+        return self.received is not None
+
+    def _handle(self, signum: int, _frame: FrameType | None) -> None:
+        if self.received is not None:
+            log.warning("Second shutdown signal (%s); exiting immediately", signum)
+            raise SystemExit(128 + signum)
+        self.received = signum
+        log.warning("Shutdown signal %s received; finishing the current message", signum)
+
+    def install(self) -> ShutdownSignal:
+        for sig in self.signals:
+            if sig not in self._previous:
+                self._previous[sig] = signal.signal(sig, self._handle)
+        return self
+
+    def restore(self) -> None:
+        for sig, previous in self._previous.items():
+            signal.signal(sig, previous)
+        self._previous.clear()
+
+    def __enter__(self) -> ShutdownSignal:
+        return self.install()
+
+    def __exit__(self, *_exc: object) -> None:
+        self.restore()
 
 
 # --------------------------------------------------------------------------------------
@@ -396,6 +469,32 @@ def run_kafka(
         processor.stats.committed += 1
         handled += 1
     return processor.stats
+
+
+def consume_and_close(
+    processor: StreamProcessor,
+    consumer: KafkaConsumerLike,
+    *,
+    should_stop: Callable[[], bool] = lambda: False,
+    **kwargs: Any,
+) -> StreamStats:
+    """``run_kafka``, then always ``consumer.close()`` (if the client has one).
+
+    Closing leaves the consumer group straight away (the client runs the revoke hooks,
+    so the ``RebalanceListener`` flushes side outputs) instead of making the group wait
+    for a session timeout before reassigning this replica's partitions. Offsets are
+    already committed synchronously per message, so nothing is lost on close. A failing
+    close is logged, never raised, so it can't mask the loop's own exception.
+    """
+    try:
+        return run_kafka(processor, consumer, should_stop=should_stop, **kwargs)
+    finally:
+        close = getattr(consumer, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                log.exception("Kafka consumer close failed")
 
 
 class TopicPartitionLike(Protocol):
@@ -718,19 +817,21 @@ def main(argv: list[str] | None = None) -> int:
         allowed_lateness_steps=args.allowed_lateness,
         after_message=metrics,
     )
+    shutdown = ShutdownSignal()
     try:
-        if args.input is not None:
-            if args.input == "-":
-                stats = processor.run(_iter_lines(sys.stdin))
-            else:
-                with open(args.input) as fh:
-                    stats = processor.run(_iter_lines(fh))
-        else:  # pragma: no cover - needs a broker
-            listener = build_rebalance_listener(processor, metrics)
-            consumer = make_kafka_consumer(
-                args.kafka_bootstrap, args.kafka_topic, args.kafka_group, listener
-            )
-            stats = run_kafka(processor, consumer)
+        with shutdown:
+            if args.input is not None:
+                if args.input == "-":
+                    stats = processor.run(_iter_lines(sys.stdin), should_stop=shutdown)
+                else:
+                    with open(args.input) as fh:
+                        stats = processor.run(_iter_lines(fh), should_stop=shutdown)
+            else:  # pragma: no cover - needs a broker
+                listener = build_rebalance_listener(processor, metrics)
+                consumer = make_kafka_consumer(
+                    args.kafka_bootstrap, args.kafka_topic, args.kafka_group, listener
+                )
+                stats = consume_and_close(processor, consumer, should_stop=shutdown)
     finally:
         if metrics is not None:
             metrics.flush(processor.stats)
@@ -738,6 +839,8 @@ def main(argv: list[str] | None = None) -> int:
             out.close()
         if dl_fh is not None:
             dl_fh.close()
+    if shutdown.received is not None:
+        log.warning("Stopped by signal %s after %d messages", shutdown.received, stats.received)
     print(json.dumps(stats.as_dict()), file=sys.stderr)
     return 0
 
