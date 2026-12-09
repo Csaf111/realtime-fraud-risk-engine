@@ -1,4 +1,5 @@
 """Tests for the PaySim replay contract and evaluation helpers."""
+
 import csv
 import tempfile
 import unittest
@@ -17,8 +18,11 @@ class ReplayContractTests(unittest.TestCase):
             "nameOrig": "C100",
             "oldbalanceOrg": "500.00",
             "nameDest": "C200",
-            "newbalanceOrig": "374.50", "oldbalanceDest": "0", "newbalanceDest": "125.50",
-            "isFraud": "1", "isFlaggedFraud": "0",
+            "newbalanceOrig": "374.50",
+            "oldbalanceDest": "0",
+            "newbalanceDest": "125.50",
+            "isFraud": "1",
+            "isFlaggedFraud": "0",
         }
         self.key = b"a-stable-test-key-with-at-least-32-bytes"
 
@@ -26,7 +30,15 @@ class ReplayContractTests(unittest.TestCase):
         payload = build_request(self.row, 2, self.key)
         self.assertEqual(
             set(payload),
-            {"transaction_id", "step", "type", "amount", "nameOrig", "available_balance", "nameDest"},
+            {
+                "transaction_id",
+                "step",
+                "type",
+                "amount",
+                "nameOrig",
+                "available_balance",
+                "nameDest",
+            },
         )
         self.assertEqual(payload["available_balance"], 500.0)
 
@@ -44,15 +56,20 @@ class ReplayContractTests(unittest.TestCase):
             ("type", "UNKNOWN"),
         )
         for field, value in invalid_values:
-            with self.subTest(field=field):
-                with self.assertRaises(ValueError):
-                    build_request({**self.row, field: value}, 2, self.key)
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                build_request({**self.row, field: value}, 2, self.key)
 
     def test_evaluation_metrics(self):
         report = evaluate([(1, 1), (0, 1), (1, 0), (0, 0)])
-        self.assertEqual(report["confusion"], {
-            "true_positive": 1, "false_positive": 1, "false_negative": 1, "true_negative": 1,
-        })
+        self.assertEqual(
+            report["confusion"],
+            {
+                "true_positive": 1,
+                "false_positive": 1,
+                "false_negative": 1,
+                "true_negative": 1,
+            },
+        )
         self.assertEqual(report["precision"], 0.5)
         self.assertEqual(report["recall"], 0.5)
         self.assertEqual(report["review_rate"], 0.5)
@@ -67,10 +84,18 @@ class ReplayContractTests(unittest.TestCase):
                 writer.writerow(self.row)
 
             def fake_score(endpoint, payload, api_key):
-                self.assertEqual(set(payload), {
-                    "transaction_id", "step", "type", "amount", "nameOrig",
-                    "available_balance", "nameDest",
-                })
+                self.assertEqual(
+                    set(payload),
+                    {
+                        "transaction_id",
+                        "step",
+                        "type",
+                        "amount",
+                        "nameOrig",
+                        "available_balance",
+                        "nameDest",
+                    },
+                )
                 self.assertNotIn("isFraud", payload)
                 self.assertNotIn("newbalanceOrig", payload)
                 return {"decision": "REVIEW", "risk_score": 0.6, "model_version": "rules-v2"}
@@ -94,12 +119,14 @@ class ReplayContractTests(unittest.TestCase):
                 writer.writeheader()
                 writer.writerow(self.row)
                 writer.writerow({**self.row, "step": "6"})
-            with patch(
-                "scripts.replay_paysim_preauth.post_score",
-                return_value={"decision": "APPROVE"},
+            with (
+                patch(
+                    "scripts.replay_paysim_preauth.post_score",
+                    return_value={"decision": "APPROVE"},
+                ),
+                self.assertRaisesRegex(ValueError, "not ordered"),
             ):
-                with self.assertRaisesRegex(ValueError, "not ordered"):
-                    run(source, output, "http://localhost:8000", None, self.key, None)
+                run(source, output, "http://localhost:8000", None, self.key, None)
 
 
 if __name__ == "__main__":

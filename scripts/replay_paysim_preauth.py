@@ -4,6 +4,7 @@ Dataset labels are read only after the request has been constructed and sent. Ac
 identifiers are HMAC-tokenised before leaving this process. The HMAC key must be stable
 across replays if stable pseudonyms are required.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -108,17 +109,35 @@ def evaluate(rows: list[tuple[int, int]]) -> dict[str, Any]:
         "review_rate": flagged / total if total else 0.0,
         "precision": tp / flagged if flagged else 0.0,
         "recall": tp / fraud if fraud else 0.0,
-        "confusion": {"true_positive": tp, "false_positive": fp, "false_negative": fn, "true_negative": tn},
-        "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
+        "confusion": {
+            "true_positive": tp,
+            "false_positive": fp,
+            "false_negative": fn,
+            "true_negative": tn,
+        },
+        "note": (
+            "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, "
+            "not calibrated probabilities."
+        ),
     }
 
 
-def run(input_path: Path, output_path: Path, endpoint: str, api_key: str | None, hmac_key: bytes, limit: int | None) -> dict[str, Any]:
+def run(
+    input_path: Path,
+    output_path: Path,
+    endpoint: str,
+    api_key: str | None,
+    hmac_key: bytes,
+    limit: int | None,
+) -> dict[str, Any]:
     counts: Counter[str] = Counter()
     labels_and_flags: list[tuple[int, int]] = []
     previous_step = -1
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with input_path.open("r", newline="", encoding="utf-8") as source, output_path.open("w", encoding="utf-8") as target:
+    with (
+        input_path.open("r", newline="", encoding="utf-8") as source,
+        output_path.open("w", encoding="utf-8") as target,
+    ):
         reader = csv.DictReader(source)
         fields = set(reader.fieldnames or [])
         missing = REQUIRED - fields
@@ -129,7 +148,9 @@ def run(input_path: Path, output_path: Path, endpoint: str, api_key: str | None,
                 break
             payload = build_request(row, row_number, hmac_key)
             if payload["step"] < previous_step:
-                raise ValueError(f"line {row_number}: PaySim rows are not ordered by non-decreasing step")
+                raise ValueError(
+                    f"line {row_number}: PaySim rows are not ordered by non-decreasing step"
+                )
             previous_step = payload["step"]
             # Critical boundary: the request contains no isFraud/isFlaggedFraud or
             # post-transaction balance columns. The label is read only after scoring.
@@ -144,21 +165,25 @@ def run(input_path: Path, output_path: Path, endpoint: str, api_key: str | None,
             flagged = int(decision != "APPROVE")
             labels_and_flags.append((label, flagged))
             counts[decision] += 1
-            target.write(json.dumps({
-                "source_row": row_number,
-                "step": payload["step"],
-                "transaction_id": payload["transaction_id"],
-                "decision": decision,
-                "risk_score": result.get("risk_score"),
-                "model_version": result.get("model_version"),
-                "is_fraud": label,
-            }, separators=(",", ":")) + "\n")
+            target.write(
+                json.dumps(
+                    {
+                        "source_row": row_number,
+                        "step": payload["step"],
+                        "transaction_id": payload["transaction_id"],
+                        "decision": decision,
+                        "risk_score": result.get("risk_score"),
+                        "model_version": result.get("model_version"),
+                        "is_fraud": label,
+                    },
+                    separators=(",", ":"),
+                )
+                + "\n"
+            )
     report = evaluate(labels_and_flags)
     report["decisions"] = dict(sorted(counts.items()))
     report["source"] = input_path.name
-    report["scoring_endpoint"] = (
-        endpoint.rstrip("/") + "/v2/score"
-    )
+    report["scoring_endpoint"] = endpoint.rstrip("/") + "/v2/score"
     return report
 
 
@@ -168,15 +193,15 @@ def main() -> None:
     parser.add_argument("--endpoint", default=os.getenv("FRE_API_URL", "http://127.0.0.1:8000"))
     parser.add_argument("--output", type=Path, default=Path("artifacts/preauth-replay.jsonl"))
     parser.add_argument("--report", type=Path, default=Path("artifacts/preauth-replay-report.json"))
-    parser.add_argument("--limit", type=int, help="Optional deterministic row limit for smoke tests")
+    parser.add_argument(
+        "--limit", type=int, help="Optional deterministic row limit for smoke tests"
+    )
     args = parser.parse_args()
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
     key = os.getenv("FRE_REPLAY_HMAC_KEY")
     if not key or len(key) < 32:
-        parser.error(
-            "FRE_REPLAY_HMAC_KEY must be set to at least 32 characters"
-        )
+        parser.error("FRE_REPLAY_HMAC_KEY must be set to at least 32 characters")
     try:
         report = run(
             args.csv,
