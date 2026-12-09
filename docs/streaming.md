@@ -67,8 +67,9 @@ python -m fraud_engine.stream --kafka-topic transactions --output-topic risk-res
 | `fre_stream_received_total` | counter | Messages received |
 | `fre_stream_scored_total` | counter | Messages validated and scored |
 | `fre_stream_dead_lettered_total` | counter | Messages sent to the dead-letter sink |
-| `fre_stream_dead_letters_total{reason}` | counter | Dead letters by reason (`too_large`, `decode`, `json`, `schema`, `late`) |
+| `fre_stream_dead_letters_total{reason}` | counter | Dead letters by reason (`too_large`, `decode`, `json`, `schema`, `late`, `conflict`) |
 | `fre_stream_late_total` | counter | Events behind the step watermark (scored or rejected) |
+| `fre_stream_replayed_total` | counter | Redelivered `transaction_id`s answered from the idempotency store (not re-scored, velocity not re-recorded) |
 | `fre_stream_committed_total` | counter | Kafka offsets committed after handling |
 | `fre_stream_broker_errors_total` | counter | Broker errors skipped without commit |
 | `fre_stream_decisions_total{decision}` | counter | `APPROVE` / `REVIEW` / `BLOCK` |
@@ -108,6 +109,30 @@ to stderr as JSON at exit.
   Results are keyed by `transaction_id` (unkeyed if absent), so a compacted topic or a
   downstream consumer can drop duplicates from redelivery. Flushing per record costs
   throughput; batching would need commit-after-batch-flush and is left for later.
+
+- **Redeliveries are not re-scored.** At-least-once means a message can arrive twice: the
+  result was produced but the commit was lost (crash, `KafkaDeliveryError` after a partial
+  produce, `on_lost`). Re-scoring it would record the event in velocity a second time, so the
+  account's `orig_txn_count` / `orig_amount_sum` (and a mule's fan-in) count an event the
+  offline replay sees once, R004 / R007 can fire on a burst that never happened, and the
+  duplicate can get a harsher decision than the original. When a message carries a
+  `transaction_id`, `StreamProcessor(..., idempotency=store)` claims it in the same
+  idempotency store as the API (`IdempotencyBackend`; the CLI builds it from
+  `FRE_IDEMPOTENCY_CAPACITY` / `FRE_IDEMPOTENCY_BACKEND`, default in-memory, 100k ids):
+  - same id and payload: the **original** result is re-emitted to the sink (so output still
+    gets written if the first produce was lost) and counted in `fre_stream_replayed_total`;
+    velocity, decisions, rule hits and the watermark are untouched;
+  - same id, different payload: dead-lettered with reason `conflict` (the API's `409`);
+  - the check runs before the lateness policy, so a redelivered old message is replayed, not
+    dead-lettered as `late`; a message rejected as late is not remembered;
+  - a scoring failure releases the claim, so the redelivery scores normally; a sink failure
+    after scoring keeps it, so the redelivery re-emits the same result.
+
+  Messages without a `transaction_id` and `--no-update-state` (records nothing) bypass the
+  store. The in-memory store is per process: a message redelivered to *another* replica after
+  a rebalance is only caught with `FRE_IDEMPOTENCY_BACKEND=redis` (shared with the API, same
+  keys, so an event scored by `/v1/score` and then streamed is not double-counted either).
+  `FRE_IDEMPOTENCY_CAPACITY=0` turns it off. The id is a dedup key only, never a feature.
 
 ## Graceful shutdown
 
