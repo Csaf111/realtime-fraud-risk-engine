@@ -46,8 +46,14 @@ pseudonymised transaction IDs and the delayed outcome label; protect it as evalu
 ## Outputs and interpretation
 
 - `artifacts/preauth-replay.jsonl`: one scored row per successful API response.
-- `artifacts/preauth-replay-report.json`: decision counts, fraud prevalence, review rate,
-  precision, recall and confusion matrix.
+- `artifacts/preauth-replay-report.json`: overall decision counts, fraud prevalence, review rate,
+  precision, recall and confusion matrix, plus the same metrics grouped independently by
+  transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`).
+
+Per-type metrics are important because transaction classes can have different fraud
+prevalence and rule behaviour. Compare them alongside the overall metrics; small per-type
+samples can produce unstable estimates, so retain each group's transaction count and avoid
+ranking policies from tiny denominators.
 
 For the reported binary metrics, both `REVIEW` and `BLOCK` count as flagged; only
 `APPROVE` counts as unflagged. This makes review workload explicit. Risk scores are

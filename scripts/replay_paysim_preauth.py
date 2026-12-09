@@ -17,7 +17,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +122,11 @@ def evaluate(rows: list[tuple[int, int]]) -> dict[str, Any]:
     }
 
 
+def evaluate_by_type(rows: dict[str, list[tuple[int, int]]]) -> dict[str, Any]:
+    """Return independent binary-policy metrics for each transaction type."""
+    return {txn_type: evaluate(values) for txn_type, values in sorted(rows.items())}
+
+
 def run(
     input_path: Path,
     output_path: Path,
@@ -132,6 +137,7 @@ def run(
 ) -> dict[str, Any]:
     counts: Counter[str] = Counter()
     labels_and_flags: list[tuple[int, int]] = []
+    labels_by_type: dict[str, list[tuple[int, int]]] = defaultdict(list)
     previous_step = -1
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with (
@@ -164,6 +170,7 @@ def run(
                 raise RuntimeError(f"unexpected decision {decision!r}")
             flagged = int(decision != "APPROVE")
             labels_and_flags.append((label, flagged))
+            labels_by_type[payload["type"]].append((label, flagged))
             counts[decision] += 1
             target.write(
                 json.dumps(
@@ -182,6 +189,7 @@ def run(
             )
     report = evaluate(labels_and_flags)
     report["decisions"] = dict(sorted(counts.items()))
+    report["by_transaction_type"] = evaluate_by_type(labels_by_type)
     report["source"] = input_path.name
     report["scoring_endpoint"] = endpoint.rstrip("/") + "/v2/score"
     return report
