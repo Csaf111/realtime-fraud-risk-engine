@@ -89,7 +89,7 @@ class ReplayContractTests(unittest.TestCase):
         )
         self.assertEqual(report["PAYMENT"]["precision"], 1.0)
         self.assertEqual(report["PAYMENT"]["recall"], 1.0)
-        self.assertEqual(report["TRANSFER"]["precision"], 0.5)
+        self.assertEqual(report["TRANSFER"]["precision"], 0.0)
         self.assertEqual(report["TRANSFER"]["recall"], 0.0)
 
     def test_run_sends_only_allowlisted_fields_and_writes_delayed_outcome(self):
