@@ -55,6 +55,9 @@ prevalence and rule behaviour. Compare them alongside the overall metrics; small
 samples can produce unstable estimates, so retain each group's transaction count and avoid
 ranking policies from tiny denominators.
 
+
+Precision and recall are reported as JSON `null` when their denominator is zero (no flagged transactions for precision, or no fraud cases for recall). This means the metric is undefined for that sample, not zero performance. Empty samples therefore report both as `null`; retain transaction and confusion-matrix counts when interpreting results.
+
 For the reported binary metrics, both `REVIEW` and `BLOCK` count as flagged; only
 `APPROVE` counts as unflagged. This makes review workload explicit. Risk scores are
 heuristic points, **not calibrated fraud probabilities**. Run on the same chronologically
