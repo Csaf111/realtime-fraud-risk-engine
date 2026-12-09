@@ -80,6 +80,17 @@ class ReplayContractTests(unittest.TestCase):
         self.assertEqual(report["recall"], 0.5)
         self.assertEqual(report["review_rate"], 0.5)
 
+    def test_undefined_precision_and_recall_are_reported_as_null(self):
+        no_flags = evaluate([(0, 0), (1, 0)])
+        no_fraud = evaluate([(0, 1), (0, 0)])
+        empty = evaluate([])
+        self.assertIsNone(no_flags["precision"])
+        self.assertEqual(no_flags["recall"], 0.0)
+        self.assertEqual(no_fraud["precision"], 0.0)
+        self.assertIsNone(no_fraud["recall"])
+        self.assertIsNone(empty["precision"])
+        self.assertIsNone(empty["recall"])
+
     def test_metrics_are_reported_independently_by_transaction_type(self):
         report = evaluate_by_type(
             {
