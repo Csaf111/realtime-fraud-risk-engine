@@ -107,8 +107,8 @@ def evaluate(rows: list[tuple[int, int]]) -> dict[str, Any]:
         "fraud_prevalence": fraud / total if total else 0.0,
         "flagged_count": flagged,
         "review_rate": flagged / total if total else 0.0,
-        "precision": tp / flagged if flagged else 0.0,
-        "recall": tp / fraud if fraud else 0.0,
+        "precision": tp / flagged if flagged else None,
+        "recall": tp / fraud if fraud else None,
         "confusion": {
             "true_positive": tp,
             "false_positive": fp,
