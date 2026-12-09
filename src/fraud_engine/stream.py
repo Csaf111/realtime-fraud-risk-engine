@@ -27,6 +27,11 @@ topic. This module is the transport-agnostic core of that mode:
 * ``ShutdownSignal`` turns SIGTERM / SIGINT into a cooperative stop: the message in hand
   is finished and committed, the consumer is closed (leaving the group promptly) and the
   metrics textfile is flushed, instead of the process dying mid-message.
+* Idempotent redelivery: with an ``idempotency`` store (the CLI builds the same one as the
+  API from ``FRE_IDEMPOTENCY_*``), a redelivered message whose ``transaction_id`` was already
+  scored re-emits the original result without re-recording velocity, so at-least-once
+  delivery can't inflate velocity features; the same id with a different payload is
+  dead-lettered (``conflict``) instead of carrying two decisions.
 * ``python -m fraud_engine.stream --input file.jsonl`` replays JSON lines through the
   processor and writes one result per line, handy for backfills and demos.
 
@@ -55,6 +60,13 @@ from typing import IO, Any, Protocol
 from pydantic import ValidationError
 
 from .config import Settings
+from .idempotency import (
+    IdempotencyBackend,
+    IdempotencyConflictError,
+    LookupStatus,
+    build_idempotency_store,
+    fingerprint,
+)
 from .schemas import RiskResult, Transaction
 from .scoring import RiskEngine
 
@@ -69,7 +81,7 @@ MAX_MESSAGE_BYTES = 64 * 1024
 class DeadLetter:
     """A message that could not be scored, with a short machine-readable reason."""
 
-    reason: str  # "too_large" | "decode" | "json" | "schema" | "late"
+    reason: str  # "too_large" | "decode" | "json" | "schema" | "late" | "conflict"
     error: str
     payload: str
     offset: int
@@ -91,6 +103,7 @@ class StreamStats:
     scored: int = 0
     dead_lettered: int = 0
     late: int = 0
+    replayed: int = 0
     committed: int = 0
     broker_errors: int = 0
     watermark: int | None = None
@@ -106,6 +119,7 @@ class StreamStats:
             "scored": self.scored,
             "dead_lettered": self.dead_lettered,
             "late": self.late,
+            "replayed": self.replayed,
             "committed": self.committed,
             "broker_errors": self.broker_errors,
             "watermark": self.watermark,
@@ -146,6 +160,11 @@ class StreamStats:
         )
         counter(
             "fre_stream_late_total", "Events behind the step watermark (scored or not).", self.late
+        )
+        counter(
+            "fre_stream_replayed_total",
+            "Redelivered transaction_ids answered from the idempotency store (not re-scored).",
+            self.replayed,
         )
         counter(
             "fre_stream_committed_total", "Input offsets committed after handling.", self.committed
@@ -253,6 +272,7 @@ class StreamProcessor:
         allowed_lateness_steps: int | None = None,
         max_message_bytes: int = MAX_MESSAGE_BYTES,
         after_message: Callable[[StreamStats], None] | None = None,
+        idempotency: IdempotencyBackend | None = None,
     ) -> None:
         if allowed_lateness_steps is not None and allowed_lateness_steps < 0:
             raise ValueError("allowed_lateness_steps must be >= 0")
@@ -265,6 +285,7 @@ class StreamProcessor:
         self.allowed_lateness_steps = allowed_lateness_steps
         self.max_message_bytes = max_message_bytes
         self.after_message = after_message
+        self.idempotency = idempotency
         self.stats = StreamStats()
 
     @property
@@ -318,6 +339,42 @@ class StreamProcessor:
             self._reject("schema", errors, text, pos)
             return None
 
+        # Redelivery check first: a message already scored (e.g. redelivered after a crash
+        # between produce and commit, or after a rebalance) is answered from the store even
+        # if it is now behind the watermark. What-if scoring records nothing, so it bypasses
+        # the store exactly as the API does.
+        idem = self.idempotency if self.update_state and txn.transaction_id else None
+        claim_id: str | None = None
+        if idem is not None and txn.transaction_id:
+            try:
+                lookup = idem.claim(txn.transaction_id, fingerprint(txn.model_dump()))
+            except IdempotencyConflictError as exc:
+                self._reject("conflict", str(exc), text, pos)
+                return None
+            if lookup.status is LookupStatus.REPLAY:
+                assert lookup.result is not None
+                self.stats.replayed += 1
+                self.sink(lookup.result)
+                return lookup.result
+            claim_id = txn.transaction_id
+
+        try:
+            result = self._score(txn, text, pos)
+        except BaseException:
+            if idem is not None and claim_id is not None:
+                idem.release(claim_id)
+            raise
+        if idem is not None and claim_id is not None:
+            if result is None:  # dead-lettered as late: never scored, so don't remember it
+                idem.release(claim_id)
+            else:
+                idem.complete(claim_id, result)
+        if result is not None:
+            self.sink(result)
+        return result
+
+    def _score(self, txn: Transaction, text: str, pos: int) -> RiskResult | None:
+        """Lateness policy, then score and count. ``None`` if dead-lettered as late."""
         if self.watermark is not None and txn.step < self.watermark:
             self.stats.late += 1
             behind = self.watermark - txn.step
@@ -338,7 +395,6 @@ class StreamProcessor:
         self.stats.decisions[key] = self.stats.decisions.get(key, 0) + 1
         for code in {h.code for h in result.rule_hits}:
             self.stats.rule_hits[code] = self.stats.rule_hits.get(code, 0) + 1
-        self.sink(result)
         return result
 
     def run(
@@ -780,7 +836,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.dead_letter_topic and args.dead_letter:
         p.error("--dead-letter and --dead-letter-topic are mutually exclusive")
 
-    engine = RiskEngine(Settings.from_env())
+    settings = Settings.from_env()
+    engine = RiskEngine(settings)
     producer = (
         make_kafka_producer(args.kafka_bootstrap)
         if args.output_topic or args.dead_letter_topic
@@ -816,6 +873,7 @@ def main(argv: list[str] | None = None) -> int:
         update_state=not args.no_update_state,
         allowed_lateness_steps=args.allowed_lateness,
         after_message=metrics,
+        idempotency=build_idempotency_store(settings),
     )
     shutdown = ShutdownSignal()
     try:

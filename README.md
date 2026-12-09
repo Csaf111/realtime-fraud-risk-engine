@@ -768,6 +768,7 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Threshold selection from an alert budget on a validation window (`--review-budget` / `--block-budget`)
 - [x] Kafka consumer mode for streaming ingestion (consume + produce-back: `--output-topic`; stream metrics: `--metrics-file`; consumer-group rebalance hooks: `RebalanceListener`)
   - [x] Graceful SIGTERM / SIGINT shutdown: finish and commit the message in hand, close the consumer (prompt group leave), flush metrics; a second signal exits at once (`ShutdownSignal`, `consume_and_close`)
+  - [x] Idempotent redelivery: an at-least-once redelivered `transaction_id` re-emits its original result without re-recording velocity; same id + different payload is dead-lettered as `conflict` (same `FRE_IDEMPOTENCY_*` store as the API, `fre_stream_replayed_total`)
 - [x] Monitoring metrics: per-rule hit counts and risk-score histogram on `/metrics`
 - [x] Drift detection: PSI of live score distribution vs the training window (`fre_score_psi`, example alert rule)
 - [x] Feature-level drift: PSI per input feature (`FRE_FEATURE_REFERENCE_PATH`, `fre_feature_psi{feature}`)
