@@ -91,6 +91,7 @@ def test_retrain_from_feedback_end_to_end(tmp_path: Path):
     assert m["source"] == "feedback" and m["score_reference"] is None
     assert m["feedback_records"] > 0
     assert set(m["served_baseline"]) == set(m["model"])
+    assert m["calibration"]["n"] == m["split"]["test_rows"]  # candidate's probabilities only
     report = m["leakage_report"]
     assert report["train_steps"][1] + 5 < report["test_steps"][0]  # embargo gap held
     assert out.with_suffix(".metrics.json").exists()

@@ -39,6 +39,7 @@ from sklearn.metrics import average_precision_score, precision_score, recall_sco
 from sklearn.utils.class_weight import compute_sample_weight
 
 from .artifacts import ScoringModel, sha256_file
+from .calibration import calibration_report, summary_line
 from .drift import ScoreReference
 from .feature_drift import FeatureReference
 from .features import FEATURE_NAMES
@@ -297,6 +298,9 @@ def train(
     metrics = {
         "model": _metrics(y_te, p_te, 0.5),
         "rules_only_baseline": _metrics(y_te, test_df["rules_score"].to_numpy(), 0.5),
+        # Rules points and the blend are heuristic scores, not probabilities: calibration is
+        # reported for the model's own probabilities only.
+        "calibration": calibration_report(y_te.tolist(), p_te.tolist()),
         "split": split.__dict__,
         "leakage_report": report,
         "data": str(data_path),
@@ -423,6 +427,7 @@ def train_from_feedback(
         "source": "feedback",
         "model": _metrics(y_te, p_te, 0.5),
         "served_baseline": _metrics(y_te, test_df[SERVED_SCORE].to_numpy(dtype=float), 0.5),
+        "calibration": calibration_report(y_te.tolist(), p_te.tolist()),
         "split": split.__dict__,
         "leakage_report": report,
         "data": str(feedback_path),
@@ -517,6 +522,7 @@ def main(argv: list[str] | None = None) -> None:
         )
         fsum = {"model": fm["model"], "served_baseline": fm["served_baseline"]}
         print(json.dumps(fsum, indent=2))
+        print(summary_line(fm["calibration"]))
         print(f"Saved candidate model to {a.out}")
         print(f"Saved feature drift reference to {fm['feature_reference']['path']}")
         print(
@@ -554,6 +560,7 @@ def main(argv: list[str] | None = None) -> None:
     if "alert_budget" in m:
         summary["alert_budget"] = m["alert_budget"]
     print(json.dumps(summary, indent=2))
+    print(summary_line(m["calibration"]))
     if "alert_budget" in m:
         ab = m["alert_budget"]
         if not ab["budget_met"]:

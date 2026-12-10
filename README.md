@@ -493,6 +493,29 @@ you need a strict order.
 recall) on a future, gapped test window. It also writes `models/baseline.metrics.json`
 with the split boundaries and the leakage report.
 
+### Probability calibration (Brier, reliability bins)
+
+Ranking metrics don't say whether a score of 0.7 means "70% fraud". Both models are fit
+with class-balanced weights, which inflates probabilities for the rare class, so training
+also reports calibration of the model's probabilities on the same test window
+(`calibration` in the metrics JSON, plus a one-line summary on stdout). On the synthetic
+CI data, which is nearly separable, it looks like this; expect far larger gaps on PaySim:
+
+```
+Calibration (test window): Brier=0.0000 skill=0.998 ECE=0.0019 mean score=0.0156 vs fraud rate=0.0137
+```
+
+- `brier`, with `brier_reference` (always predicting the window's fraud rate) and
+  `brier_skill = 1 - brier / brier_reference` (`null` for a single-class window);
+- `ece` / `mce`: count-weighted mean and maximum gap between mean score and observed fraud
+  rate over 10 equal-width score bins, with the full reliability table in `bins`.
+
+It is evaluation only (labels of the test window, read after fitting; no recalibration map
+is fitted or served). The rules score and the served blend are heuristic points, not
+probabilities, so they get no calibration report. `train --feedback` reports the
+candidate's calibration the same way. A large ECE is a reason to set thresholds from an
+alert budget (below) rather than reading `risk_score` as a probability.
+
 ### Pinning the model artifact (SHA-256)
 
 Training prints the artifact's digest (`Pin it: FRE_MODEL_SHA256=…`; `train --feedback`
@@ -766,6 +789,7 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Gradient-boosted model with exact TreeSHAP explanations (`--model gbt`, pure-Python serving)
 - [x] Rules as a hard score floor for the model blend (`FRE_RULES_FLOOR`, `--rules-floor`)
 - [x] Threshold selection from an alert budget on a validation window (`--review-budget` / `--block-budget`)
+- [x] Probability calibration report on the test window: Brier score / skill, ECE and reliability bins (`calibration` in the training metrics JSON)
 - [x] Kafka consumer mode for streaming ingestion (consume + produce-back: `--output-topic`; stream metrics: `--metrics-file`; consumer-group rebalance hooks: `RebalanceListener`)
   - [x] Graceful SIGTERM / SIGINT shutdown: finish and commit the message in hand, close the consumer (prompt group leave), flush metrics; a second signal exits at once (`ShutdownSignal`, `consume_and_close`)
   - [x] Idempotent redelivery: an at-least-once redelivered `transaction_id` re-emits its original result without re-recording velocity; same id + different payload is dead-lettered as `conflict` (same `FRE_IDEMPOTENCY_*` store as the API, `fre_stream_replayed_total`)
