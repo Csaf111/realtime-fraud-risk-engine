@@ -39,7 +39,9 @@ labels or amounts. Fractions refer to distinct time steps, not row counts.
    **not** proof against leakage. Audit cross-boundary state explicitly.
 6. Compare the rules-only and learned models on the same held-out rows.
    Include false-positive burden at fixed investigator capacity, and
-   calibration if interpreting scores as probabilities.
+   calibration if interpreting scores as probabilities (`train` reports Brier
+   score, ECE and reliability bins for the model's test-window probabilities;
+   see "Probability calibration" in the README).
 
 ## Engineering trade-offs and limitations
 
