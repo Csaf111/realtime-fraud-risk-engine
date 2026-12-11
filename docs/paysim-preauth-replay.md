@@ -59,7 +59,7 @@ result can be audited and reproduced later:
 | Section | Fields |
 |---|---|
 | `dataset` | `file_name`, `sha256` and `size_bytes` of the **whole** input file (even with `--limit`), `rows_scored`, `first_step` / `last_step` of the scored rows (`null` when nothing was scored) |
-| `replay` | `limit`, ordering rule, `scoring_endpoint`, `api_key_used` (boolean only), pseudonymisation scheme, `random_seed` (`null`: the replay uses no randomness), `deterministic` |
+| `replay` | `limit`, ordering rule, `scoring_endpoint` (path only; host is deliberately omitted), `api_key_used` (boolean only), pseudonymisation scheme, `random_seed` (`null`: the replay uses no randomness), `deterministic` |
 | `service` | `rulebook_sha256` (SHA-256 of `GET /v2/rules` in canonical JSON), sorted `rule_codes`, and every `model_version` the API returned |
 | `code` | git `revision` and whether tracked files were modified (`dirty`); both `null` outside a git checkout. `--code-revision <sha>` records a revision explicitly (e.g. from an exported CI tree) |
 
@@ -67,8 +67,9 @@ The rulebook is fetched **before** the first transaction is sent; if `/v2/rules`
 unreachable or malformed the replay fails without scoring anything, because results from an
 unknown policy are not auditable.
 
-The manifest deliberately contains no wall-clock timestamp, host name, HMAC key, API key or
-raw account identifier. Two replays of the same file against a freshly started API with the
+The report deliberately contains no API host name, wall-clock timestamp, HMAC key, API key or
+raw account identifier. Both the report-level and manifest-level `scoring_endpoint` fields
+contain only `/v2/score`; the deployment URL is an execution parameter, not experiment identity. Two replays of the same file against a freshly started API with the
 same rulebook and code revision therefore write byte-identical report files; diff
 `manifest.service.rulebook_sha256` and `manifest.dataset.sha256` first when two reports
 disagree. The manifest records evaluation provenance only: it does not make PaySim results
