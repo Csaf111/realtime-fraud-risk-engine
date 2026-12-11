@@ -186,7 +186,7 @@ def build_manifest(
         "replay": {
             "limit": limit,
             "order": "source order; non-decreasing step enforced",
-            "scoring_endpoint": endpoint.rstrip("/") + "/v2/score",
+            "scoring_endpoint": "/v2/score",
             "api_key_used": api_key_used,
             "pseudonymisation": "HMAC-SHA256 truncated to 128 bits (key not recorded)",
             "random_seed": None,
@@ -314,7 +314,7 @@ def run(
     report["decisions"] = dict(sorted(counts.items()))
     report["by_transaction_type"] = evaluate_by_type(labels_by_type)
     report["source"] = input_path.name
-    report["scoring_endpoint"] = endpoint.rstrip("/") + "/v2/score"
+    report["scoring_endpoint"] = "/v2/score"
     report["manifest"] = build_manifest(
         input_path=input_path,
         rows_scored=len(labels_and_flags),
