@@ -48,7 +48,31 @@ pseudonymised transaction IDs and the delayed outcome label; protect it as evalu
 - `artifacts/preauth-replay.jsonl`: one scored row per successful API response.
 - `artifacts/preauth-replay-report.json`: overall decision counts, fraud prevalence, review rate,
   precision, recall and confusion matrix, plus the same metrics grouped independently by
-  transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`).
+  transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`), and the run
+  manifest described below.
+
+## Run manifest
+
+Every report carries a `manifest` object recording exactly what the replay ran on, so a
+result can be audited and reproduced later:
+
+| Section | Fields |
+|---|---|
+| `dataset` | `file_name`, `sha256` and `size_bytes` of the **whole** input file (even with `--limit`), `rows_scored`, `first_step` / `last_step` of the scored rows (`null` when nothing was scored) |
+| `replay` | `limit`, ordering rule, `scoring_endpoint`, `api_key_used` (boolean only), pseudonymisation scheme, `random_seed` (`null`: the replay uses no randomness), `deterministic` |
+| `service` | `rulebook_sha256` (SHA-256 of `GET /v2/rules` in canonical JSON), sorted `rule_codes`, and every `model_version` the API returned |
+| `code` | git `revision` and whether tracked files were modified (`dirty`); both `null` outside a git checkout. `--code-revision <sha>` records a revision explicitly (e.g. from an exported CI tree) |
+
+The rulebook is fetched **before** the first transaction is sent; if `/v2/rules` is
+unreachable or malformed the replay fails without scoring anything, because results from an
+unknown policy are not auditable.
+
+The manifest deliberately contains no wall-clock timestamp, host name, HMAC key, API key or
+raw account identifier. Two replays of the same file against a freshly started API with the
+same rulebook and code revision therefore write byte-identical report files; diff
+`manifest.service.rulebook_sha256` and `manifest.dataset.sha256` first when two reports
+disagree. The manifest records evaluation provenance only: it does not make PaySim results
+evidence of production payment performance.
 
 Per-type metrics are important because transaction classes can have different fraud
 prevalence and rule behaviour. Compare them alongside the overall metrics; small per-type
