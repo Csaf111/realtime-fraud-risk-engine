@@ -20,11 +20,17 @@ import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from types import TracebackType
+from typing import Any, Protocol
 
 MANIFEST_SCHEMA_VERSION = 1
 REQUIRED = {"step", "type", "amount", "nameOrig", "oldbalanceOrg", "nameDest", "isFraud"}
 ALLOWED_TYPES = {"CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER"}
+IN_PROCESS_BASE_URL = "http://testserver"
+#: Committed synthetic fixture (not PaySim data) for deterministic, network-free CI runs.
+FIXTURE_PATH = (
+    Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "paysim_preauth_fixture.csv"
+)
 
 
 def tokenise(value: str, key: bytes) -> str:
@@ -85,6 +91,11 @@ def post_score(endpoint: str, payload: dict[str, Any], api_key: str | None) -> d
         raise RuntimeError(f"scoring API returned HTTP {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"scoring API unavailable: {exc.reason}") from exc
+    return check_score_response(body)
+
+
+def check_score_response(body: Any) -> dict[str, Any]:
+    """Fail closed unless a scoring response carries a decision."""
     if not isinstance(body, dict) or "decision" not in body:
         raise RuntimeError("scoring API returned an invalid response")
     return body
@@ -105,11 +116,78 @@ def get_rulebook(endpoint: str, api_key: str | None) -> list[dict[str, Any]]:
         raise RuntimeError(f"rulebook endpoint returned HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"rulebook endpoint unavailable: {exc.reason}") from exc
+    return check_rulebook(body)
+
+
+def check_rulebook(body: Any) -> list[dict[str, Any]]:
+    """Fail closed unless the rulebook is a list of rules that each carry a code."""
     if not isinstance(body, list) or not all(
         isinstance(rule, dict) and "code" in rule for rule in body
     ):
         raise RuntimeError("rulebook endpoint returned an invalid response")
     return body
+
+
+class ReplayService(Protocol):
+    """Where a replay sends its requests (the HTTP API, or an in-process app)."""
+
+    transport: str
+
+    def get_rulebook(self) -> list[dict[str, Any]]: ...
+
+    def post_score(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+
+
+class InProcessService:
+    """A freshly built ``create_app(Settings())`` driven through Starlette's TestClient.
+
+    Exercises the real FastAPI application, strict ``/v2/score`` schema, velocity and
+    idempotency code, with no network and no shared state: default settings (never the
+    ``FRE_*`` environment), in-memory velocity and idempotency stores that start empty and
+    die with the instance, no API keys. Used for the committed fixture benchmark so CI
+    reproduces the report without a server or the PaySim download. Needs ``httpx`` (a dev
+    dependency), so it is imported only here and never by the serving image.
+    """
+
+    transport = "in-process: fresh app, default settings, isolated in-memory state"
+
+    def __init__(self) -> None:
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError as exc:  # pragma: no cover - httpx ships with the dev extra
+            raise RuntimeError("--in-process needs httpx: pip install -e '.[dev]'") from exc
+        from fraud_engine.api import create_app
+        from fraud_engine.config import Settings
+
+        self._client = TestClient(create_app(Settings()), base_url=IN_PROCESS_BASE_URL)
+        self.idempotent_replays = 0
+
+    def __enter__(self) -> InProcessService:
+        self._client.__enter__()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._client.__exit__(exc_type, exc, tb)
+
+    def get_rulebook(self) -> list[dict[str, Any]]:
+        response = self._client.get("/v2/rules")
+        if response.status_code != 200:
+            raise RuntimeError(f"rulebook endpoint returned HTTP {response.status_code}")
+        return check_rulebook(response.json())
+
+    def post_score(self, payload: dict[str, Any]) -> dict[str, Any]:
+        response = self._client.post("/v2/score", json=payload)
+        if response.status_code != 200:
+            detail = response.text[:1024]
+            raise RuntimeError(f"scoring API returned HTTP {response.status_code}: {detail}")
+        if response.headers.get("x-idempotent-replay") == "true":
+            self.idempotent_replays += 1
+        return check_score_response(response.json())
 
 
 def rulebook_digest(rulebook: list[dict[str, Any]]) -> str:
@@ -167,6 +245,7 @@ def build_manifest(
     rulebook: list[dict[str, Any]],
     model_versions: set[str],
     code: dict[str, Any],
+    transport: str = "http",
 ) -> dict[str, Any]:
     """Machine-readable record of exactly what a replay ran on.
 
@@ -191,6 +270,7 @@ def build_manifest(
             "pseudonymisation": "HMAC-SHA256 truncated to 128 bits (key not recorded)",
             "random_seed": None,
             "deterministic": True,
+            "transport": transport,
         },
         "service": {
             "rulebook_sha256": rulebook_digest(rulebook),
@@ -248,10 +328,12 @@ def run(
     hmac_key: bytes,
     limit: int | None,
     code: dict[str, Any] | None = None,
+    service: ReplayService | None = None,
 ) -> dict[str, Any]:
+    """Replay ``input_path`` in source order; ``service`` replaces the HTTP client."""
     # Pin the rulebook before the first request: a replay against an unknown policy is
     # not auditable, so an unreachable or malformed /v2/rules fails the run.
-    rulebook = get_rulebook(endpoint, api_key)
+    rulebook = service.get_rulebook() if service else get_rulebook(endpoint, api_key)
     model_versions: set[str] = set()
     first_step: int | None = None
     counts: Counter[str] = Counter()
@@ -281,7 +363,9 @@ def run(
                 first_step = payload["step"]
             # Critical boundary: the request contains no isFraud/isFlaggedFraud or
             # post-transaction balance columns. The label is read only after scoring.
-            result = post_score(endpoint, payload, api_key)
+            result = (
+                service.post_score(payload) if service else post_score(endpoint, payload, api_key)
+            )
             raw_label = row.get("isFraud", "")
             if raw_label not in {"0", "1"}:
                 raise ValueError(f"line {row_number}: isFraud must be 0 or 1")
@@ -326,13 +410,20 @@ def run(
         rulebook=rulebook,
         model_versions=model_versions,
         code=code if code is not None else git_revision(),
+        transport=service.transport if service else "http",
     )
     return report
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("csv", type=Path, help="PaySim CSV (keep the raw dataset out of Git)")
+    parser.add_argument(
+        "csv",
+        type=Path,
+        nargs="?",
+        help="PaySim CSV (keep the raw dataset out of Git); with --in-process, defaults to "
+        "the committed synthetic fixture",
+    )
     parser.add_argument("--endpoint", default=os.getenv("FRE_API_URL", "http://127.0.0.1:8000"))
     parser.add_argument("--output", type=Path, default=Path("artifacts/preauth-replay.jsonl"))
     parser.add_argument("--report", type=Path, default=Path("artifacts/preauth-replay-report.json"))
@@ -340,25 +431,50 @@ def main() -> None:
         "--limit", type=int, help="Optional deterministic row limit for smoke tests"
     )
     parser.add_argument(
+        "--in-process",
+        action="store_true",
+        help="Score against a fresh in-process app (isolated in-memory state, no server, "
+        "ignores --endpoint and FRE_API_KEY) instead of the HTTP API",
+    )
+    parser.add_argument(
         "--code-revision",
         help="Record this revision in the manifest instead of asking git (e.g. in CI exports)",
     )
     args = parser.parse_args()
+    if args.csv is None:
+        if not args.in_process:
+            parser.error("the PaySim CSV path is required unless --in-process is given")
+        args.csv = FIXTURE_PATH
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
     key = os.getenv("FRE_REPLAY_HMAC_KEY")
     if not key or len(key) < 32:
         parser.error("FRE_REPLAY_HMAC_KEY must be set to at least 32 characters")
+    code = {"revision": args.code_revision, "dirty": None} if args.code_revision else None
     try:
-        report = run(
-            args.csv,
-            args.output,
-            args.endpoint,
-            os.getenv("FRE_API_KEY"),
-            key.encode(),
-            args.limit,
-            {"revision": args.code_revision, "dirty": None} if args.code_revision else None,
-        )
+        if args.in_process:
+            with InProcessService() as service:
+                # No host to record: the endpoint is just the route, "/v2/score".
+                report = run(
+                    args.csv,
+                    args.output,
+                    "",
+                    None,
+                    key.encode(),
+                    args.limit,
+                    code,
+                    service=service,
+                )
+        else:
+            report = run(
+                args.csv,
+                args.output,
+                args.endpoint,
+                os.getenv("FRE_API_KEY"),
+                key.encode(),
+                args.limit,
+                code,
+            )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"replay failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
