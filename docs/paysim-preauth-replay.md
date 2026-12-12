@@ -86,6 +86,14 @@ The report does not depend on the HMAC key (only pseudonymised identifiers would
 are not reported), so the fixed fixture key in the Makefile is not a secret; use a real
 secret for PaySim runs.
 
+## Scoring response contract
+
+The replay accepts a scoring response only when it is a JSON object with a recognised
+decision (`APPROVE`, `REVIEW`, or `BLOCK`), a finite numeric `risk_score` in the inclusive
+range 0–1, and a non-empty `model_version`. A malformed response aborts the replay instead
+of being counted as a valid decision or silently biasing evaluation metrics. Boolean values
+are not accepted as numeric scores.
+
 ## Outputs and interpretation
 
 - `artifacts/preauth-replay.jsonl`: one scored row per successful API response.
