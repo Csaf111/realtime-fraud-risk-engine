@@ -1,0 +1,138 @@
+{
+  "transactions": 26,
+  "fraud_prevalence": 0.23076923076923078,
+  "flagged_count": 4,
+  "review_rate": 0.15384615384615385,
+  "precision": 0.75,
+  "recall": 0.5,
+  "confusion": {
+    "true_positive": 3,
+    "false_positive": 1,
+    "false_negative": 3,
+    "true_negative": 19
+  },
+  "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
+  "decisions": {
+    "APPROVE": 22,
+    "BLOCK": 1,
+    "REVIEW": 3
+  },
+  "by_transaction_type": {
+    "CASH_IN": {
+      "transactions": 2,
+      "fraud_prevalence": 0.0,
+      "flagged_count": 0,
+      "review_rate": 0.0,
+      "precision": null,
+      "recall": null,
+      "confusion": {
+        "true_positive": 0,
+        "false_positive": 0,
+        "false_negative": 0,
+        "true_negative": 2
+      },
+      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities."
+    },
+    "CASH_OUT": {
+      "transactions": 6,
+      "fraud_prevalence": 0.3333333333333333,
+      "flagged_count": 1,
+      "review_rate": 0.16666666666666666,
+      "precision": 1.0,
+      "recall": 0.5,
+      "confusion": {
+        "true_positive": 1,
+        "false_positive": 0,
+        "false_negative": 1,
+        "true_negative": 4
+      },
+      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities."
+    },
+    "DEBIT": {
+      "transactions": 2,
+      "fraud_prevalence": 0.0,
+      "flagged_count": 0,
+      "review_rate": 0.0,
+      "precision": null,
+      "recall": null,
+      "confusion": {
+        "true_positive": 0,
+        "false_positive": 0,
+        "false_negative": 0,
+        "true_negative": 2
+      },
+      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities."
+    },
+    "PAYMENT": {
+      "transactions": 6,
+      "fraud_prevalence": 0.16666666666666666,
+      "flagged_count": 0,
+      "review_rate": 0.0,
+      "precision": null,
+      "recall": 0.0,
+      "confusion": {
+        "true_positive": 0,
+        "false_positive": 0,
+        "false_negative": 1,
+        "true_negative": 5
+      },
+      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities."
+    },
+    "TRANSFER": {
+      "transactions": 10,
+      "fraud_prevalence": 0.3,
+      "flagged_count": 3,
+      "review_rate": 0.3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "confusion": {
+        "true_positive": 2,
+        "false_positive": 1,
+        "false_negative": 1,
+        "true_negative": 6
+      },
+      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities."
+    }
+  },
+  "source": "paysim_preauth_fixture.csv",
+  "scoring_endpoint": "/v2/score",
+  "manifest": {
+    "schema_version": 1,
+    "dataset": {
+      "file_name": "paysim_preauth_fixture.csv",
+      "sha256": "5ef3498b95b7a56a4afe05f9c4a5ef67f1b2e08491f4827b5e8c982df78ae13f",
+      "size_bytes": 2079,
+      "rows_scored": 26,
+      "first_step": 1,
+      "last_step": 6
+    },
+    "replay": {
+      "limit": null,
+      "order": "source order; non-decreasing step enforced",
+      "scoring_endpoint": "/v2/score",
+      "api_key_used": false,
+      "pseudonymisation": "HMAC-SHA256 truncated to 128 bits (key not recorded)",
+      "random_seed": null,
+      "deterministic": true,
+      "transport": "in-process: fresh app, default settings, isolated in-memory state"
+    },
+    "service": {
+      "rulebook_sha256": "59f698215c317618b99c62b7159ac7a4b6c9a1daaab15b20e4201ec9326b3e4b",
+      "rule_codes": [
+        "P001",
+        "P002",
+        "P003",
+        "P004",
+        "P005",
+        "P006"
+      ],
+      "model_versions": [
+        "preauth-rules-v2.1"
+      ]
+    },
+    "code": {
+      "revision": null,
+      "dirty": null
+    }
+  }
+}

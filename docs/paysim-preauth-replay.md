@@ -43,6 +43,49 @@ Use the same HMAC key for comparable repeat runs. Never commit the key or raw Pa
 dataset. The API accepts the scoring key as a Bearer token. The output JSONL contains
 pseudonymised transaction IDs and the delayed outcome label; protect it as evaluation data.
 
+### Fixture benchmark (no server, no PaySim download)
+
+```bash
+make replay-fixture
+# = FRE_REPLAY_HMAC_KEY=<fixture key> python scripts/replay_paysim_preauth.py --in-process \
+#     --output artifacts/fixture-replay.jsonl --report artifacts/fixture-replay-report.json
+```
+
+`--in-process` scores against a freshly built `create_app(Settings())` through Starlette's
+test client instead of an HTTP endpoint. It is still the real application: the strict
+`/v2/score` schema, the P-rules, the v2 velocity namespace and idempotency all run exactly
+as served. The instance uses default settings (never the `FRE_*` environment), empty
+in-memory velocity and idempotency stores that die with the run, and no API keys, so no
+earlier experiment can leak into the result. Without a CSV argument it replays the
+committed fixture `tests/fixtures/paysim_preauth_fixture.csv`.
+The manifest's `replay.transport` records which path ran (`http`, or the in-process
+description), and in-process reports carry no host at all: `scoring_endpoint` is
+`/v2/score`.
+
+The fixture is **hand-built synthetic data in the PaySim column layout, not PaySim rows**
+(26 transactions over steps 1–6, safe to redistribute). It is shaped to reach every outcome
+the report distinguishes: all five transaction types, `APPROVE` / `REVIEW` / `BLOCK`, every
+confusion-matrix cell, origin-velocity (P005) and destination fan-in (P006) rules, and
+transaction types with no fraud or no flags (their precision / recall stay `null`). Its
+counts are far too small to say anything about fraud performance; it exists to make the
+pipeline reproducible and regression-tested.
+
+CI pins the outcome: `tests/test_replay_fixture.py` replays the fixture and compares the
+rendered report byte-for-byte with `tests/fixtures/paysim_preauth_fixture.report.json`
+(whose `manifest.code` is `null`; the CLI records the checkout's revision there, which is the
+only difference). The same tests check that two fresh runs write identical reports and
+events, that only the seven decision-time fields reach the endpoint, that redelivering the
+whole fixture returns every original result as an idempotent replay without recording
+velocity again, and that a reused `transaction_id` with a different payload fails the run
+with `409`. After an intentional rule or fixture change, regenerate the golden with
+`FRE_UPDATE_GOLDEN=1 pytest tests/test_replay_fixture.py` and review the diff in the PR.
+`.gitattributes` keeps fixture bytes exact on every platform, because the manifest records
+their SHA-256.
+
+The report does not depend on the HMAC key (only pseudonymised identifiers would, and they
+are not reported), so the fixed fixture key in the Makefile is not a secret; use a real
+secret for PaySim runs.
+
 ## Outputs and interpretation
 
 - `artifacts/preauth-replay.jsonl`: one scored row per successful API response.
