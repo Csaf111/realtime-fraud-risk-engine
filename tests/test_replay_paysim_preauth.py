@@ -241,7 +241,7 @@ class ReplayManifestTests(unittest.TestCase):
         )
         self.assertIsNone(manifest["replay"]["limit"])
         self.assertTrue(manifest["replay"]["api_key_used"])
-        self.assertEqual(manifest["replay"]["scoring_endpoint"], "http://api:8000/v2/score")
+        self.assertEqual(manifest["replay"]["scoring_endpoint"], "/v2/score")
         self.assertIsNone(manifest["replay"]["random_seed"])
         self.assertEqual(manifest["service"]["rule_codes"], ["P01", "P02"])
         self.assertEqual(manifest["service"]["rulebook_sha256"], rulebook_digest(RULEBOOK))
@@ -254,6 +254,8 @@ class ReplayManifestTests(unittest.TestCase):
         self.assertNotIn(self.key.decode(), serialised)
         self.assertNotIn('"C1"', serialised)
         self.assertNotIn('"M1"', serialised)
+        self.assertNotIn("api:8000", serialised)
+        self.assertNotIn("http://", serialised)
 
     def test_limit_is_recorded_and_bounds_the_step_range(self):
         manifest = self._run(limit=2)["manifest"]
