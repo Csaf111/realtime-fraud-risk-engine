@@ -1,4 +1,4 @@
-.PHONY: help install lint format typecheck test test-fast cov run train train-synthetic docker-build docker-run smoke clean
+.PHONY: help install lint format typecheck test test-fast cov run train train-synthetic docker-build docker-run smoke replay-fixture clean
 
 PY ?= python
 IMAGE ?= realtime-fraud-risk-engine:local
@@ -40,6 +40,11 @@ docker-build:  ## Build the image
 
 docker-run:  ## Run the image on :8000
 	docker run --rm -p 8000:8000 $(IMAGE)
+
+replay-fixture:  ## Replay the committed synthetic fixture through an in-process /v2 app
+	FRE_REPLAY_HMAC_KEY=$${FRE_REPLAY_HMAC_KEY:-fixture-only-pseudonymisation-key-not-a-secret} \
+	  $(PY) scripts/replay_paysim_preauth.py --in-process \
+	  --output artifacts/fixture-replay.jsonl --report artifacts/fixture-replay-report.json
 
 smoke:  ## Smoke-test a running API (BASE_URL=http://localhost:8000)
 	./scripts/smoke_test.sh $${BASE_URL:-http://localhost:8000}
