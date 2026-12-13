@@ -249,6 +249,13 @@ class GradientBoostedTrees:
             raise ValueError("Artifact base_score must be finite")
         if not self.trees:
             raise ValueError("Artifact must contain at least one tree")
+        # Bound the worst-case margin once at load: if |base| + sum of each tree's largest
+        # |leaf| is finite, no input can drive log_odds (or the expected value) to infinity.
+        worst = abs(self.base_score)
+        for tree in self.trees:
+            worst += max(abs(v) for v, lo in zip(tree.value, tree.left, strict=True) if lo == -1)
+        if not math.isfinite(worst):
+            raise ValueError("Artifact leaf values can overflow the log-odds to infinity")
         self.expected_log_odds = self.base_score + sum(t.expected_value for t in self.trees)
 
     # ---- inference -----------------------------------------------------------------
@@ -271,6 +278,8 @@ class GradientBoostedTrees:
         phi = [0.0] * len(self.feature_names)
         for tree in self.trees:
             tree.shap_into(x, phi)
+        if any(not math.isfinite(value) for value in phi):
+            raise ValueError("Model contributions overflowed to a non-finite value")
         return dict(zip(self.feature_names, phi, strict=True))
 
     def explain(
