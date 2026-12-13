@@ -4,7 +4,7 @@ This is a synthetic-data research system, **not** a payment authorisation servic
 
 ## Input integrity
 
-The API rejects non-finite monetary values (NaN, positive infinity, negative infinity) with HTTP 422. Without this boundary, floating-point comparisons and arithmetic can silently corrupt scores, explanations and monitoring metrics. Negative balances and amounts are also rejected. Regression coverage lives in `tests/test_api.py`.
+The API rejects non-finite monetary values (NaN, positive infinity, negative infinity) with HTTP 422. Without this boundary, floating-point comparisons and arithmetic can silently corrupt scores, explanations and monitoring metrics. Negative balances and amounts are also rejected. Valid values near `float max` can still overflow when added together; the shared feature code saturates those intermediates so every schema-valid request yields finite features (see [Bounded feature contract](model-artifact-integrity.md#bounded-feature-contract)). Regression coverage lives in `tests/test_api.py` and `tests/test_numeric_stress.py`.
 
 ## Known limitations and required follow-up
 
