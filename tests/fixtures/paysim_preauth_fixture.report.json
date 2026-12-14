@@ -114,7 +114,21 @@
       "pseudonymisation": "HMAC-SHA256 truncated to 128 bits (key not recorded)",
       "random_seed": null,
       "deterministic": true,
-      "transport": "in-process: fresh app, default settings, isolated in-memory state"
+      "transport": "in-process: fresh app, default settings, isolated in-memory state",
+      "retry": {
+        "max_attempts": 3,
+        "backoff_s": 0.5,
+        "retry_on": [
+          "HTTP 429",
+          "HTTP 502",
+          "HTTP 503",
+          "HTTP 504",
+          "connection error",
+          "timeout"
+        ],
+        "resend": "identical payload and transaction_id (idempotent replay)",
+        "on_exhaustion": "fail the run; no report is written"
+      }
     },
     "service": {
       "rulebook_sha256": "59f698215c317618b99c62b7159ac7a4b6c9a1daaab15b20e4201ec9326b3e4b",
