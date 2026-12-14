@@ -183,9 +183,27 @@ def post_score(
 
 
 def check_score_response(body: Any) -> dict[str, Any]:
-    """Fail closed unless a scoring response carries a decision."""
-    if not isinstance(body, dict) or "decision" not in body:
+    """Validate the fields used by evaluation before accepting a scoring response.
+
+    A syntactically valid JSON object is not sufficient: accepting an unknown decision or
+    non-finite/out-of-range score would silently corrupt the replay report.
+    """
+    if not isinstance(body, dict):
         raise RuntimeError("scoring API returned an invalid response")
+    decision = body.get("decision")
+    score = body.get("risk_score")
+    model_version = body.get("model_version")
+    if decision not in {"APPROVE", "REVIEW", "BLOCK"}:
+        raise RuntimeError("scoring API returned an invalid decision")
+    if (
+        isinstance(score, bool)
+        or not isinstance(score, (int, float))
+        or not math.isfinite(score)
+        or not 0 <= score <= 1
+    ):
+        raise RuntimeError("scoring API returned an invalid risk_score")
+    if not isinstance(model_version, str) or not model_version.strip():
+        raise RuntimeError("scoring API returned an invalid model_version")
     return body
 
 

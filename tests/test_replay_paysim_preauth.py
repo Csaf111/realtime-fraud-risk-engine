@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from scripts.replay_paysim_preauth import (
     build_request,
+    check_score_response,
     evaluate,
     evaluate_by_type,
     get_rulebook,
@@ -176,6 +177,43 @@ class ReplayContractTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "not ordered"),
             ):
                 run(source, output, "http://localhost:8000", None, self.key, None, CODE)
+
+
+class ScoreResponseContractTests(unittest.TestCase):
+    def test_accepts_valid_decisions_and_score_boundaries(self):
+        for decision in ("APPROVE", "REVIEW", "BLOCK"):
+            for score in (0.0, 0.5, 1.0):
+                with self.subTest(decision=decision, score=score):
+                    body = {
+                        "decision": decision,
+                        "risk_score": score,
+                        "model_version": "preauth-v2",
+                    }
+                    self.assertEqual(check_score_response(body), body)
+
+    def test_rejects_non_object_and_unknown_decision(self):
+        for body in (None, [], "BLOCK", {}, {"decision": "ALLOW"}):
+            with self.subTest(body=body), self.assertRaises(RuntimeError):
+                check_score_response(body)
+
+    def test_rejects_invalid_risk_scores(self):
+        for score in (True, "0.5", float("nan"), float("inf"), -0.01, 1.01, None):
+            body = {
+                "decision": "REVIEW",
+                "risk_score": score,
+                "model_version": "preauth-v2",
+            }
+            with self.subTest(score=score), self.assertRaisesRegex(RuntimeError, "risk_score"):
+                check_score_response(body)
+
+    def test_rejects_missing_or_blank_model_version(self):
+        for version in (None, "", "   ", 2):
+            body = {"decision": "APPROVE", "risk_score": 0.2, "model_version": version}
+            with (
+                self.subTest(version=version),
+                self.assertRaisesRegex(RuntimeError, "model_version"),
+            ):
+                check_score_response(body)
 
 
 class _FakeResponse(io.BytesIO):
