@@ -86,6 +86,36 @@ The report does not depend on the HMAC key (only pseudonymised identifiers would
 are not reported), so the fixed fixture key in the Makefile is not a secret; use a real
 secret for PaySim runs.
 
+## Transport failures and retries
+
+The replay sends one transaction at a time and treats delivery as at-least-once. Failure
+semantics are explicit:
+
+| Failure | Behaviour |
+|---|---|
+| `429`, `502`, `503` (including a concurrent duplicate still in flight), `504` | Retried |
+| Connection refused / reset, DNS failure, connect or read timeout (`--timeout`, default 15 s) | Retried |
+| Any other status (`400`, `401`, `403`, `409`, `413`, `422`, `500`, ...) | Fails the run at once |
+| A `200` whose body is not a valid scoring response | Fails the run at once |
+| `GET /v2/rules` unreachable or malformed | Fails the run before anything is scored |
+
+A retry resends the **identical** payload with the same `transaction_id`. That is the
+only safe resend: a timeout or reset can hide a request the API already committed, and the
+API's idempotency then returns the original decision (`X-Idempotent-Replay: true`) without
+recording velocity a second time. Retries are bounded by `--max-attempts` (default 3, i.e.
+up to two retries; `1` disables them) with exponential backoff starting at
+`--retry-backoff` seconds (default 0.5: 0.5 s, 1 s, ...). When the attempts run out the
+replay **fails closed**: it exits non-zero and writes no report. It never skips a row,
+because a gap would silently change both the order-dependent velocity history of every
+later transaction and the evaluated sample.
+
+The policy is recorded in `manifest.replay.retry`. How many retries a run needed is printed
+to stderr, not written to the report: retries never change a decision, so the report stays
+a function of the inputs and two runs still compare byte-for-byte. `tests/test_replay_retry.py`
+pins this through the real `/v2` app: responses lost *after* the app committed them (including
+rows inside the P005 burst and P006 fan-in windows) are retried and the report and events are
+byte-identical to the golden; outages longer than the policy and `409` conflicts fail the run.
+
 ## Outputs and interpretation
 
 - `artifacts/preauth-replay.jsonl`: one scored row per successful API response.
@@ -102,7 +132,7 @@ result can be audited and reproduced later:
 | Section | Fields |
 |---|---|
 | `dataset` | `file_name`, `sha256` and `size_bytes` of the **whole** input file (even with `--limit`), `rows_scored`, `first_step` / `last_step` of the scored rows (`null` when nothing was scored) |
-| `replay` | `limit`, ordering rule, `scoring_endpoint` (path only; host is deliberately omitted), `api_key_used` (boolean only), pseudonymisation scheme, `random_seed` (`null`: the replay uses no randomness), `deterministic` |
+| `replay` | `limit`, ordering rule, `transport`, `retry` policy (see above), `scoring_endpoint` (path only; host is deliberately omitted), `api_key_used` (boolean only), pseudonymisation scheme, `random_seed` (`null`: the replay uses no randomness), `deterministic` |
 | `service` | `rulebook_sha256` (SHA-256 of `GET /v2/rules` in canonical JSON), sorted `rule_codes`, and every `model_version` the API returned |
 | `code` | git `revision` and whether tracked files were modified (`dirty`); both `null` outside a git checkout. `--code-revision <sha>` records a revision explicitly (e.g. from an exported CI tree) |
 

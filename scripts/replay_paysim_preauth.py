@@ -16,9 +16,12 @@ import math
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Protocol
@@ -27,6 +30,10 @@ MANIFEST_SCHEMA_VERSION = 1
 REQUIRED = {"step", "type", "amount", "nameOrig", "oldbalanceOrg", "nameDest", "isFraud"}
 ALLOWED_TYPES = {"CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER"}
 IN_PROCESS_BASE_URL = "http://testserver"
+DEFAULT_TIMEOUT_S = 15.0
+#: Statuses where the request may be retried with the identical payload: rate limited, a
+#: gateway/backend outage, or ``503`` for a concurrent duplicate still in flight.
+TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 #: Committed synthetic fixture (not PaySim data) for deterministic, network-free CI runs.
 FIXTURE_PATH = (
     Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "paysim_preauth_fixture.csv"
@@ -73,7 +80,84 @@ def build_request(row: dict[str, str], row_number: int, key: bytes) -> dict[str,
     }
 
 
-def post_score(endpoint: str, payload: dict[str, Any], api_key: str | None) -> dict[str, Any]:
+class TransientScoringError(RuntimeError):
+    """The scoring call failed in a way that may not be final.
+
+    The request may or may not have been processed (a timeout or lost connection can hide a
+    committed result), so it is only safe to resend the *identical* payload with the same
+    ``transaction_id``: the API's idempotency then replays the original result instead of
+    recording velocity twice.
+    """
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """Bounded retries for :class:`TransientScoringError`, with exponential backoff."""
+
+    max_attempts: int = 3
+    backoff_s: float = 0.5
+
+    def __post_init__(self) -> None:
+        if self.max_attempts < 1:
+            raise ValueError("max_attempts must be at least 1")
+        if not math.isfinite(self.backoff_s) or self.backoff_s < 0:
+            raise ValueError("backoff_s must be finite and non-negative")
+
+    def delay(self, retry: int) -> float:
+        """Seconds to wait before retry number ``retry`` (1-based)."""
+        return float(self.backoff_s * 2 ** (retry - 1))
+
+    def describe(self) -> dict[str, Any]:
+        """The policy as recorded in the run manifest."""
+        return {
+            "max_attempts": self.max_attempts,
+            "backoff_s": self.backoff_s,
+            "retry_on": [
+                *(f"HTTP {status}" for status in sorted(TRANSIENT_HTTP_STATUSES)),
+                "connection error",
+                "timeout",
+            ],
+            "resend": "identical payload and transaction_id (idempotent replay)",
+            "on_exhaustion": "fail the run; no report is written",
+        }
+
+
+def score_with_retry(
+    send: Callable[[dict[str, Any]], dict[str, Any]],
+    payload: dict[str, Any],
+    policy: RetryPolicy,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[dict[str, Any], int]:
+    """Score ``payload``, resending it unchanged on transient failures.
+
+    Returns the response and the number of retries it took. Any other error (``4xx``
+    including ``409``, an invalid response) is final and propagates at once. When the
+    attempts run out the run fails closed: a row is never skipped, because a gap would
+    silently change both the velocity history and the evaluated sample.
+    """
+    for attempt in range(1, policy.max_attempts + 1):
+        try:
+            return send(payload), attempt - 1
+        except TransientScoringError as exc:
+            if attempt == policy.max_attempts:
+                raise RuntimeError(
+                    f"{payload['transaction_id']}: scoring failed after {attempt} attempt(s): {exc}"
+                ) from exc
+            delay = policy.delay(attempt)
+            print(
+                f"replay: {payload['transaction_id']}: {exc}; retry {attempt} in {delay:g}s",
+                file=sys.stderr,
+            )
+            sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def post_score(
+    endpoint: str,
+    payload: dict[str, Any],
+    api_key: str | None,
+    timeout: float = DEFAULT_TIMEOUT_S,
+) -> dict[str, Any]:
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -84,13 +168,17 @@ def post_score(endpoint: str, payload: dict[str, Any], api_key: str | None) -> d
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             body = json.loads(response.read())
     except urllib.error.HTTPError as exc:
         detail = exc.read(1024).decode("utf-8", errors="replace")
-        raise RuntimeError(f"scoring API returned HTTP {exc.code}: {detail}") from exc
+        error = TransientScoringError if exc.code in TRANSIENT_HTTP_STATUSES else RuntimeError
+        raise error(f"scoring API returned HTTP {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"scoring API unavailable: {exc.reason}") from exc
+        raise TransientScoringError(f"scoring API unavailable: {exc.reason}") from exc
+    except (TimeoutError, ConnectionError) as exc:
+        # A read timeout or reset after the request was sent: it may have been committed.
+        raise TransientScoringError(f"scoring API unavailable: {exc!r}") from exc
     return check_score_response(body)
 
 
@@ -101,7 +189,9 @@ def check_score_response(body: Any) -> dict[str, Any]:
     return body
 
 
-def get_rulebook(endpoint: str, api_key: str | None) -> list[dict[str, Any]]:
+def get_rulebook(
+    endpoint: str, api_key: str | None, timeout: float = DEFAULT_TIMEOUT_S
+) -> list[dict[str, Any]]:
     """Fetch the served pre-authorisation rulebook (``GET /v2/rules``)."""
     headers = {"Accept": "application/json"}
     if api_key:
@@ -110,7 +200,7 @@ def get_rulebook(endpoint: str, api_key: str | None) -> list[dict[str, Any]]:
         endpoint.rstrip("/") + "/v2/rules", headers=headers, method="GET"
     )
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             body = json.loads(response.read())
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"rulebook endpoint returned HTTP {exc.code}") from exc
@@ -136,6 +226,25 @@ class ReplayService(Protocol):
     def get_rulebook(self) -> list[dict[str, Any]]: ...
 
     def post_score(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+
+
+class HttpService:
+    """The deployed HTTP API at ``endpoint`` (what the CLI uses without ``--in-process``)."""
+
+    transport = "http"
+
+    def __init__(
+        self, endpoint: str, api_key: str | None, timeout: float = DEFAULT_TIMEOUT_S
+    ) -> None:
+        self._endpoint = endpoint
+        self._api_key = api_key
+        self._timeout = timeout
+
+    def get_rulebook(self) -> list[dict[str, Any]]:
+        return get_rulebook(self._endpoint, self._api_key, self._timeout)
+
+    def post_score(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return post_score(self._endpoint, payload, self._api_key, self._timeout)
 
 
 class InProcessService:
@@ -184,7 +293,12 @@ class InProcessService:
         response = self._client.post("/v2/score", json=payload)
         if response.status_code != 200:
             detail = response.text[:1024]
-            raise RuntimeError(f"scoring API returned HTTP {response.status_code}: {detail}")
+            error = (
+                TransientScoringError
+                if response.status_code in TRANSIENT_HTTP_STATUSES
+                else RuntimeError
+            )
+            raise error(f"scoring API returned HTTP {response.status_code}: {detail}")
         if response.headers.get("x-idempotent-replay") == "true":
             self.idempotent_replays += 1
         return check_score_response(response.json())
@@ -246,6 +360,7 @@ def build_manifest(
     model_versions: set[str],
     code: dict[str, Any],
     transport: str = "http",
+    retry: RetryPolicy | None = None,
 ) -> dict[str, Any]:
     """Machine-readable record of exactly what a replay ran on.
 
@@ -271,6 +386,7 @@ def build_manifest(
             "random_seed": None,
             "deterministic": True,
             "transport": transport,
+            "retry": (retry or RetryPolicy()).describe(),
         },
         "service": {
             "rulebook_sha256": rulebook_digest(rulebook),
@@ -329,8 +445,23 @@ def run(
     limit: int | None,
     code: dict[str, Any] | None = None,
     service: ReplayService | None = None,
+    retry: RetryPolicy | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Replay ``input_path`` in source order; ``service`` replaces the HTTP client."""
+    """Replay ``input_path`` in source order; ``service`` replaces the HTTP client.
+
+    Transient scoring failures are retried per ``retry`` (default :class:`RetryPolicy`)
+    with the identical payload; how many retries a run needed is printed to stderr, not
+    written to the report, so the report stays a function of the inputs alone.
+    """
+    retry = retry or RetryPolicy()
+    retries = 0
+
+    def send(payload: dict[str, Any]) -> dict[str, Any]:
+        if service:
+            return service.post_score(payload)
+        return post_score(endpoint, payload, api_key)
+
     # Pin the rulebook before the first request: a replay against an unknown policy is
     # not auditable, so an unreachable or malformed /v2/rules fails the run.
     rulebook = service.get_rulebook() if service else get_rulebook(endpoint, api_key)
@@ -363,9 +494,8 @@ def run(
                 first_step = payload["step"]
             # Critical boundary: the request contains no isFraud/isFlaggedFraud or
             # post-transaction balance columns. The label is read only after scoring.
-            result = (
-                service.post_score(payload) if service else post_score(endpoint, payload, api_key)
-            )
+            result, attempts_retried = score_with_retry(send, payload, retry, sleep)
+            retries += attempts_retried
             raw_label = row.get("isFraud", "")
             if raw_label not in {"0", "1"}:
                 raise ValueError(f"line {row_number}: isFraud must be 0 or 1")
@@ -411,7 +541,10 @@ def run(
         model_versions=model_versions,
         code=code if code is not None else git_revision(),
         transport=service.transport if service else "http",
+        retry=retry,
     )
+    if retries:
+        print(f"replay: {retries} transient failure(s) retried", file=sys.stderr)
     return report
 
 
@@ -437,6 +570,25 @@ def main() -> None:
         "ignores --endpoint and FRE_API_KEY) instead of the HTTP API",
     )
     parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT_S,
+        help="Per-request HTTP timeout in seconds (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--max-attempts",
+        type=int,
+        default=RetryPolicy.max_attempts,
+        help="Attempts per transaction on a transient failure (429/502/503/504, connection "
+        "error, timeout), resending the identical payload (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--retry-backoff",
+        type=float,
+        default=RetryPolicy.backoff_s,
+        help="Seconds before the first retry, doubling each time (default: %(default)s)",
+    )
+    parser.add_argument(
         "--code-revision",
         help="Record this revision in the manifest instead of asking git (e.g. in CI exports)",
     )
@@ -447,6 +599,12 @@ def main() -> None:
         args.csv = FIXTURE_PATH
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be positive")
+    try:
+        retry = RetryPolicy(args.max_attempts, args.retry_backoff)
+    except ValueError as exc:
+        parser.error(f"invalid retry policy: {exc}")
     key = os.getenv("FRE_REPLAY_HMAC_KEY")
     if not key or len(key) < 32:
         parser.error("FRE_REPLAY_HMAC_KEY must be set to at least 32 characters")
@@ -464,16 +622,20 @@ def main() -> None:
                     args.limit,
                     code,
                     service=service,
+                    retry=retry,
                 )
         else:
+            api_key = os.getenv("FRE_API_KEY")
             report = run(
                 args.csv,
                 args.output,
                 args.endpoint,
-                os.getenv("FRE_API_KEY"),
+                api_key,
                 key.encode(),
                 args.limit,
                 code,
+                service=HttpService(args.endpoint, api_key, args.timeout),
+                retry=retry,
             )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"replay failed: {exc}", file=sys.stderr)
