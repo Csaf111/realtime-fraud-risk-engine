@@ -1,0 +1,3 @@
+# Replay fixtures are checksummed (manifest.dataset.sha256): keep their bytes exact on
+# every platform, never convert line endings.
+tests/fixtures/** -text

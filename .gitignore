@@ -31,3 +31,6 @@ models/*
 .vscode/
 .DS_Store
 .env
+
+# Replay / benchmark outputs (scripts/replay_paysim_preauth.py)
+artifacts/

@@ -656,14 +656,17 @@ make lint typecheck
 | `test_preauth_execution.py` | `FRE_SCORE_EXECUTION` for `POST /v2/score`: v2 velocity recorded on/off the loop per mode, `async` awaiting Redis with no worker-pool use, byte-identical v2 responses across inline / threadpool / async (memory and Redis idempotency), `v2:` namespace kept, `503` without idempotency, in-flight duplicates waiting off the loop, claims released on failure |
 | `test_idempotency_redis.py` | Shared idempotency (fakeredis): cross-replica replay and `409`, waiting duplicates, lease expiry/takeover, TTL, two API replicas recording velocity once |
 | `test_idempotency_redis_async.py` | Async Redis idempotency client (`redis.asyncio`, fakeredis): replays/conflicts across sync and async clients, byte-compatible entries, waiting duplicates that don't block the loop, lease takeover, `WATCH` retries/give-up, `FRE_SCORE_EXECUTION=async` + `FRE_IDEMPOTENCY_BACKEND=redis` API with no worker-pool use, async and threadpool replicas sharing replays, `503` on an in-flight duplicate |
+| `test_replay_fixture.py` | Committed synthetic fixture replayed through the real in-process `/v2` app: golden report byte-for-byte, fresh runs identical, only decision-time fields reach the endpoint, full redelivery replays without mutating velocity, same id + different payload → `409`, `--in-process` CLI |
 | `test_rules.py` | Each rule, capping, ordering, configurable thresholds |
 | `test_model.py` | Contributions sum to the logit, persistence, schema guards |
+| `test_numeric_stress.py` | Numerical stress: every schema-valid extreme (amounts and balances at `0`, `1`, `float max`, all types, overflowed velocity sums) gives finite features, saturation leaves ordinary values bit-for-bit unchanged, LR/GBT artifacts that can overflow are rejected at load, runtime overflow fails closed, near-max requests and poisoned windows score `200` on v1 (LR and GBT) and v2 |
 | `test_trees.py` | Gradient-boosted trees: TreeSHAP equals brute-force Shapley values, additivity, scikit-learn export parity, artifact validation, loader dispatch, serving + shadowing |
 | `test_scoring.py` | Rules-only vs blended, decisions, stateful velocity, settings |
 | `test_rules_floor.py` | Rules floor: blend maths, monotonicity, confident-wrong model cannot approve rule-flagged fraud, shadow and training parity |
 | `test_preprocessing.py` | **Leakage tests**: label independence, future invariance, online/offline parity, split gap, forbidden columns |
 | `test_train.py` | End-to-end training (logistic and `--model gbt`) on synthetic data, CLI, export parity gate |
-| `test_api.py` | v1 endpoints, validation, label rejection, batch limits, metrics |\n| `test_preauth_rules.py` | v2 contract rejection, rule scoring, API-key scope, idempotency and v1/v2 state isolation |
+| `test_api.py` | v1 endpoints, validation, label rejection, batch limits, metrics |
+| `test_preauth_rules.py` | v2 contract rejection, rule scoring, API-key scope, idempotency and v1/v2 state isolation |
 | `test_metrics.py` | Rule-hit counters, cumulative score histogram, no identifiers in labels |
 | `test_thresholds.py` | Alert-budget threshold selection: ties, saturation, ordering, test-window evaluation |
 | `test_drift.py` | PSI maths, score reference round-trip and validation, rolling window, `/metrics` export, label-independent reference from the training window |
@@ -811,6 +814,10 @@ are in [docs/cicd.md](docs/cicd.md).
   - [x] Probes the `redis.asyncio` clients serving `FRE_SCORE_EXECUTION=async` too, concurrently, each ping bounded by `FRE_READY_TIMEOUT_S` (a hung Redis can't hang the probe)
 - [x] Optional API-key authentication before body parsing for v1 and v2 scoring, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
 - [x] Isolated pre-authorisation v2 rules endpoint with strict request schema, separate velocity/idempotency namespaces and a published rulebook (`POST /v2/score`, `GET /v2/rules`)
+  - [x] Reproducible replay run manifest: dataset SHA-256 / size / step range, replay parameters, served rulebook digest, model versions and git revision in the PaySim replay report, no timestamps or secrets ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 1)
+  - [x] Fixture-backed integration through the real app: committed synthetic fixture, `--in-process` replay against a fresh `/v2` app with isolated state (`make replay-fixture`), golden report checked byte-for-byte in CI, redelivery and `409` conflict through the served path ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 2)
+  - [x] Explicit transport-failure semantics for the replay: bounded retries with backoff on `429`/`502`/`503`/`504`, connection errors and timeouts, resending the identical payload so idempotency absorbs a lost-after-commit response; other errors and exhausted retries fail closed with no report (`--max-attempts`, `--retry-backoff`, `--timeout`, `manifest.replay.retry`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 3)
+- [x] Overflow-safe numerics: features saturate at `±float max` so schema-valid near-max amounts/balances (or a velocity window summing past it) can't make an account or destination return `500`; artifacts that can overflow the log-odds are rejected at load, runtime overflow fails closed
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
 - [x] Latency
