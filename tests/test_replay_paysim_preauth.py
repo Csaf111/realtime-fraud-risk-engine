@@ -203,16 +203,15 @@ class ScoreResponseContractTests(unittest.TestCase):
                 "risk_score": score,
                 "model_version": "preauth-v2",
             }
-            with self.subTest(score=score), self.assertRaisesRegex(
-                RuntimeError, "risk_score"
-            ):
+            with self.subTest(score=score), self.assertRaisesRegex(RuntimeError, "risk_score"):
                 check_score_response(body)
 
     def test_rejects_missing_or_blank_model_version(self):
         for version in (None, "", "   ", 2):
             body = {"decision": "APPROVE", "risk_score": 0.2, "model_version": version}
-            with self.subTest(version=version), self.assertRaisesRegex(
-                RuntimeError, "model_version"
+            with (
+                self.subTest(version=version),
+                self.assertRaisesRegex(RuntimeError, "model_version"),
             ):
                 check_score_response(body)
 
