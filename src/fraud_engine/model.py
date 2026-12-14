@@ -56,6 +56,11 @@ class LogisticBaseline:
             raise ValueError("Artifact intercept must be finite")
         # Preserve the existing zero-variance feature convention after validation.
         self.scale = [value if value > 0 else 1.0 for value in self.scale]
+        # A huge coefficient over a tiny (but positive) scale overflows the per-unit weight
+        # to infinity, so every non-zero input would yield an infinite contribution.
+        for name, c, m, s in zip(self.feature_names, self.coef, self.mean, self.scale, strict=True):
+            if not (math.isfinite(c / s) and math.isfinite(m / s)):
+                raise ValueError(f"Artifact coef/scale or mean/scale overflows for {name}")
 
     # ---- inference -----------------------------------------------------------------
     def _standardise(self, x: list[float]) -> list[float]:
@@ -66,17 +71,27 @@ class LogisticBaseline:
         if any(not math.isfinite(value) for value in x):
             raise ValueError("Model features must contain finite numbers")
         z = self._standardise(x)
-        return {f: c * zi for f, c, zi in zip(self.feature_names, self.coef, z, strict=True)}
+        contribs = {f: c * zi for f, c, zi in zip(self.feature_names, self.coef, z, strict=True)}
+        if any(not math.isfinite(value) for value in contribs.values()):
+            raise ValueError("Model contributions overflowed to a non-finite value")
+        return contribs
+
+    def _log_odds(self, contribs: Mapping[str, float]) -> float:
+        # Same summation order as before, so served scores are unchanged bit-for-bit.
+        logit = self.intercept + sum(contribs.values())
+        if not math.isfinite(logit):
+            raise ValueError("Model log-odds overflowed to a non-finite value")
+        return logit
 
     def predict_proba(self, features: Mapping[str, float]) -> float:
-        return sigmoid(self.intercept + sum(self.contributions(features).values()))
+        return sigmoid(self._log_odds(self.contributions(features)))
 
     def explain(
         self, features: Mapping[str, float], top_k: int = 5
     ) -> tuple[float, list[tuple[str, float, float]]]:
         """Return probability and the top-k features pushing risk *up*."""
         contribs = self.contributions(features)
-        p = sigmoid(self.intercept + sum(contribs.values()))
+        p = sigmoid(self._log_odds(contribs))
         ranked = sorted(contribs.items(), key=lambda kv: kv[1], reverse=True)
         top = [(f, float(features[f]), c) for f, c in ranked if c > 0][:top_k]
         return p, top

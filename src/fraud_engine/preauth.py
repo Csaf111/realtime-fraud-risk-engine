@@ -11,7 +11,7 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
-from .features import is_merchant
+from .features import is_merchant, saturate
 from .state import VelocitySnapshot
 
 PREAUTH_FEATURE_NAMES: tuple[str, ...] = (
@@ -75,8 +75,8 @@ def compute_preauth_features(
         "hour_sin": math.sin(angle),
         "hour_cos": math.cos(angle),
         "orig_txn_count_window": float(v.orig_txn_count),
-        "log_orig_amount_window": math.log1p(v.orig_amount_sum),
+        "log_orig_amount_window": math.log1p(saturate(v.orig_amount_sum)),
         "dest_inbound_count_window": float(v.dest_inbound_count),
-        "log_dest_inbound_window": math.log1p(v.dest_inbound_sum),
+        "log_dest_inbound_window": math.log1p(saturate(v.dest_inbound_sum)),
     }
     return features
