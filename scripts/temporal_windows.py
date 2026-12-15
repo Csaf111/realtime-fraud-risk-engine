@@ -7,6 +7,7 @@ callers must fit those using the training window only.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -34,28 +35,40 @@ def split_by_step(
     Fractions describe the proportions of distinct steps before embargo removal. The
     remaining steps form the test window. Every row at a given step stays in one window.
     """
-    if not 0 < train_fraction < 1:
-        raise ValueError("train_fraction must be between 0 and 1")
-    if not 0 < validation_fraction < 1:
-        raise ValueError("validation_fraction must be between 0 and 1")
+    for name, value in (
+        ("train_fraction", train_fraction),
+        ("validation_fraction", validation_fraction),
+    ):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or not 0 < value < 1
+        ):
+            raise ValueError(f"{name} must be a finite number between 0 and 1")
     if train_fraction + validation_fraction >= 1:
         raise ValueError("train and validation fractions must sum to less than 1")
-    if isinstance(embargo_steps, bool) or embargo_steps < 0:
+    if (
+        isinstance(embargo_steps, bool)
+        or not isinstance(embargo_steps, int)
+        or embargo_steps < 0
+    ):
         raise ValueError("embargo_steps must be a non-negative integer")
+    if not isinstance(step_field, str) or not step_field:
+        raise ValueError("step_field must be a non-empty string")
     if not rows:
         raise ValueError("at least one row is required")
 
-    copied: list[dict[str, Any]] = []
     by_step: dict[int, list[dict[str, Any]]] = {}
     for index, row in enumerate(rows):
+        if not isinstance(row, Mapping):
+            raise ValueError(f"row {index} must be a mapping")
         if step_field not in row:
             raise ValueError(f"row {index} is missing {step_field!r}")
         raw_step = row[step_field]
         if isinstance(raw_step, bool) or not isinstance(raw_step, int) or raw_step < 0:
             raise ValueError(f"row {index} has an invalid {step_field!r}")
-        item = dict(row)
-        copied.append(item)
-        by_step.setdefault(raw_step, []).append(item)
+        by_step.setdefault(raw_step, []).append(dict(row))
 
     steps = sorted(by_step)
     count = len(steps)
