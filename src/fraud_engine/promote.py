@@ -169,7 +169,12 @@ def compare_on_feedback(
         "delta": {
             "pr_auc": cand_m["pr_auc"] - live_m["pr_auc"],
             "recall": cand_m["recall"] - live_m["recall"],
-            "precision": cand_m["precision"] - live_m["precision"],
+            # Undefined (null) if either model flagged nothing: there is no gap to report.
+            "precision": (
+                None
+                if cand_m["precision"] is None or live_m["precision"] is None
+                else cand_m["precision"] - live_m["precision"]
+            ),
         },
         "agreement": float(np.mean(flagged_live == flagged_cand)),
         "newly_caught_fraud": int(np.sum(flagged_cand & ~flagged_live & (y == 1))),

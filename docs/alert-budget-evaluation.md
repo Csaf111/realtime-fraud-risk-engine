@@ -22,8 +22,9 @@ for row in rows:
 The implementation sorts scores descending, breaking ties by original row
 position. At budget `b`, it selects exactly `floor(n*b)` transactions. It
 returns actual alert volume, precision, recall, captured fraud, fraud prevalence
-denominator and the lowest selected score. An empty alert queue has precision
-and recall reported as zero by convention.
+denominator and the lowest selected score. Precision is `None` (JSON `null`) when the
+budget allows no alerts, and recall is `None` when the holdout has no fraud: both are
+undefined, not zero. Recall with an empty queue but fraud present is a real `0.0`.
 
 ## Evaluation protocol
 

@@ -25,13 +25,14 @@ def test_tiny_budget_does_not_exceed_capacity():
     result = evaluate_alert_budgets([0.8, 0.1], [1, 0], [0.01])[0]
     assert result.alerts == 0
     assert result.threshold is None
-    assert result.precision == result.recall == 0
+    assert result.precision is None  # no alerts: undefined, not 0% precise
+    assert result.recall == 0  # the one fraud was missed: a real zero
 
 
 def test_zero_positive_holdout():
     result = evaluate_alert_budgets([0.8, 0.1], [0, 0], [0.5])[0]
-    assert result.recall == 0
-    assert result.precision == 0
+    assert result.recall is None  # no fraud to find
+    assert result.precision == 0  # one alert, and it was wrong
 
 
 @pytest.mark.parametrize(

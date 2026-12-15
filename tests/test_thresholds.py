@@ -97,11 +97,18 @@ def test_evaluate_thresholds():
     assert out["block_alert_rate"] == pytest.approx(2 / 6)
     assert out["block_precision"] == pytest.approx(0.5)
     assert out["block_recall"] == pytest.approx(0.5)
+    # Counts back every rate.
+    assert (out["transactions"], out["fraud"]) == (6, 2)
+    assert (out["review_alerts"], out["review_true_positives"]) == (4, 2)
+    assert (out["block_alerts"], out["block_true_positives"]) == (2, 1)
 
 
 def test_evaluate_thresholds_edge_cases():
     out = evaluate_thresholds([0.1, 0.2], [0, 0], 0.5, 0.9)
-    assert out["review_precision"] == 0.0 and out["review_recall"] == 0.0
+    assert out["review_precision"] is None and out["review_recall"] is None
+    assert out["review_alerts"] == 0 and out["review_alert_rate"] == 0.0
+    missed = evaluate_thresholds([0.1, 0.2], [0, 1], 0.5, 0.9)
+    assert missed["review_precision"] is None and missed["review_recall"] == 0.0
     with pytest.raises(ValueError):
         evaluate_thresholds([0.1], [0, 1], 0.5, 0.9)
     with pytest.raises(ValueError):

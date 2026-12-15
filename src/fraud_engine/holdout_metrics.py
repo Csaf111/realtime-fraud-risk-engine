@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from math import ceil, isfinite
 
 from .average_precision import average_precision
+from .evaluation import ratio
 from .temporal_holdout import HoldoutSplit
 
 
@@ -23,7 +24,8 @@ def evaluate_partition(
     """Compute exact-capacity top-k metrics for one fixed partition.
 
     Stable tie breaking uses original transaction index. A budget is a
-    fraction of the evaluated partition, never of the full dataset.
+    fraction of the evaluated partition, never of the full dataset. Recall is ``None``
+    for a partition without fraud, like its average precision.
     """
     if not indices:
         raise ValueError("partition must not be empty")
@@ -55,7 +57,7 @@ def evaluate_partition(
             "alerts": capacity,
             "true_positives": caught,
             "precision": caught / capacity,
-            "recall": caught / fraud if fraud else 0.0,
+            "recall": ratio(caught, fraud),
         }
     return {
         "records": len(indices),
