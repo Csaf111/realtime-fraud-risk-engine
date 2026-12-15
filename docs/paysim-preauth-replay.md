@@ -86,6 +86,14 @@ The report does not depend on the HMAC key (only pseudonymised identifiers would
 are not reported), so the fixed fixture key in the Makefile is not a secret; use a real
 secret for PaySim runs.
 
+## Scoring response contract
+
+The replay accepts a scoring response only when it is a JSON object with a recognised
+decision (`APPROVE`, `REVIEW`, or `BLOCK`), a finite numeric `risk_score` in the inclusive
+range 0–1, and a non-empty `model_version`. A malformed response aborts the replay instead
+of being counted as a valid decision or silently biasing evaluation metrics. Boolean values
+are not accepted as numeric scores.
+
 ## Transport failures and retries
 
 The replay sends one transaction at a time and treats delivery as at-least-once. Failure
@@ -154,7 +162,7 @@ samples can produce unstable estimates, so retain each group's transaction count
 ranking policies from tiny denominators.
 
 
-Precision and recall are reported as JSON `null` when their denominator is zero (no flagged transactions for precision, or no fraud cases for recall). This means the metric is undefined for that sample, not zero performance. Empty samples therefore report both as `null`; retain transaction and confusion-matrix counts when interpreting results.
+Precision and recall are reported as JSON `null` when their denominator is zero (no flagged transactions for precision, or no fraud cases for recall). This means the metric is undefined for that sample, not zero performance. Empty samples therefore report both as `null`, along with prevalence and review rate; retain transaction and confusion-matrix counts when interpreting results.
 
 For the reported binary metrics, both `REVIEW` and `BLOCK` count as flagged; only
 `APPROVE` counts as unflagged. This makes review workload explicit. Risk scores are

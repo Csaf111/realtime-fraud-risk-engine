@@ -35,12 +35,13 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import average_precision_score, precision_score, recall_score, roc_auc_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.utils.class_weight import compute_sample_weight
 
 from .artifacts import ScoringModel, sha256_file
 from .calibration import calibration_report, summary_line
 from .drift import ScoreReference
+from .evaluation import outcome_report
 from .feature_drift import FeatureReference
 from .features import FEATURE_NAMES
 from .feedback import dedupe_feedback, read_feedback
@@ -63,14 +64,18 @@ EXPORT_PARITY_TOL = 1e-9
 EXPORT_PARITY_ROWS = 1000
 
 
-def _metrics(y: np.ndarray, p: np.ndarray, threshold: float) -> dict[str, float]:
-    pred = (p >= threshold).astype(int)
+def _metrics(y: np.ndarray, p: np.ndarray, threshold: float) -> dict[str, Any]:
+    """Ranking metrics plus counts and rates at ``threshold``; undefined metrics are ``None``.
+
+    ROC-AUC needs both classes and PR-AUC (average precision) needs at least one fraud.
+    scikit-learn answers those cases with ``NaN`` (not valid JSON) and ``0.0``.
+    """
+    positives = int(np.sum(y == 1))
     return {
-        "roc_auc": float(roc_auc_score(y, p)),
-        "pr_auc": float(average_precision_score(y, p)),
-        "precision": float(precision_score(y, pred, zero_division=0)),
-        "recall": float(recall_score(y, pred, zero_division=0)),
+        "roc_auc": float(roc_auc_score(y, p)) if 0 < positives < len(y) else None,
+        "pr_auc": float(average_precision_score(y, p)) if positives else None,
         "threshold": threshold,
+        **outcome_report(zip(y.tolist(), (p >= threshold).tolist(), strict=True)),
     }
 
 

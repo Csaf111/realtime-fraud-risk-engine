@@ -25,6 +25,9 @@ def test_train_end_to_end(tmp_path):
     assert out.exists() and out.with_suffix(".metrics.json").exists()
     assert set(metrics) >= {"model", "rules_only_baseline", "split", "leakage_report"}
     assert 0.0 <= metrics["model"]["pr_auc"] <= 1.0
+    for report in (metrics["model"], metrics["rules_only_baseline"]):
+        assert report["transactions"] == metrics["split"]["test_rows"]
+        assert sum(report["confusion"].values()) == report["transactions"]
 
     model = LogisticBaseline.load(out)
     eng = RiskEngine(Settings(), model=model)

@@ -30,7 +30,10 @@ print(report["test"])
   each partition; never combine test with training or embargoed rows.
 - Capacity is `ceil(partition_rows * budget)`; small partitions therefore
   receive at least one alert. Stable ties use original record order.
-- The utility **does not** calculate PR-AUC, train models, enforce production
+- A partition without fraud has undefined recall and average precision: both are
+  `None` (JSON `null`), never zero.
+- Each partition also reports tie-aware [average precision](average-precision.md).
+  The utility **does not** train models, enforce production
   review queues, or guarantee causal scoring. No measured PaySim result is claimed.
 - The source dataset is PaySim (synthetic mobile-money transactions); follow
   `docs/dataset-paysim.md` for attribution and known simulation artifacts.

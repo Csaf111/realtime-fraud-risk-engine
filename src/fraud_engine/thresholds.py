@@ -19,6 +19,8 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from .evaluation import ratio
+
 
 def blend_risk(
     model_score: float, rules_score: float, model_weight: float, rules_floor: float = 0.0
@@ -140,18 +142,24 @@ def select_thresholds(
 
 def evaluate_thresholds(
     scores: Sequence[float], labels: Sequence[int], review_threshold: float, block_threshold: float
-) -> dict[str, float]:
-    """Alert rate, precision and recall at each decision level on a labelled window."""
+) -> dict[str, int | float | None]:
+    """Alert rate, precision and recall at each decision level, with the counts behind them.
+
+    Precision is ``None`` when a level flags nothing and recall is ``None`` when the window
+    has no fraud: undefined, not zero.
+    """
     if len(scores) != len(labels):
         raise ValueError("scores and labels must have the same length")
     if not scores:
         raise ValueError("scores must be non-empty")
     positives = sum(1 for y in labels if y)
-    out: dict[str, float] = {}
+    out: dict[str, int | float | None] = {"transactions": len(scores), "fraud": positives}
     for name, t in (("review", review_threshold), ("block", block_threshold)):
         flagged = [y for s, y in zip(scores, labels, strict=True) if s >= t]
         tp = sum(1 for y in flagged if y)
+        out[f"{name}_alerts"] = len(flagged)
+        out[f"{name}_true_positives"] = tp
         out[f"{name}_alert_rate"] = len(flagged) / len(scores)
-        out[f"{name}_precision"] = tp / len(flagged) if flagged else 0.0
-        out[f"{name}_recall"] = tp / positives if positives else 0.0
+        out[f"{name}_precision"] = ratio(tp, len(flagged))
+        out[f"{name}_recall"] = ratio(tp, positives)
     return out

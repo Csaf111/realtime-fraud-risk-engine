@@ -4,20 +4,58 @@
 
 ```mermaid
 flowchart LR
-    client["Payment / wallet service"] -- "POST /v1/score" --> api
-    client -- "POST /v2/score" --> api
-    subgraph engine["realtime-fraud-risk-engine (container)"]
-        api["FastAPI app"] --> core["v1 RiskEngine"]
-        core --> state[("v1 VelocityStore<br/>in-memory or Redis")]
-        core --> rules["Rulebook R001–R008"]
-        core --> model["v1 Logistic / GBT model<br/>(optional JSON artifact)"]
-        api --> preauth["v2 PreAuth rules<br/>P001–P006"]
-        preauth --> state2[("v2 namespaced velocity")]
+    client["Payment / wallet<br/>service"]
+    topic[["Kafka topic<br/>or JSONL"]]
+
+    subgraph serve["Online scoring"]
+        api["FastAPI<br/>auth · body limit · strict schemas"]
+        stream["Stream consumer<br/>fraud_engine.stream"]
+        idem[("Idempotency store<br/>in-memory or Redis")]
+        vel[("Velocity store<br/>in-memory or Redis")]
+        v1["v1 RiskEngine (retrospective)<br/>17 features · rules R001–R008<br/>+ optional LR / GBT model"]
+        v2["v2 pre-authorisation<br/>rules P001–P006 only"]
+        decision(["APPROVE / REVIEW / BLOCK<br/>+ reason codes"])
     end
-    api -- "score, decision,<br/>reasons" --> client
-    api -- "/metrics" --> prom["Prometheus / monitoring"]
-    analyst["Fraud analyst"] -- "REVIEW queue<br/>+ reason codes" --> client
+
+    subgraph offline["Offline, leakage-safe"]
+        data[("PaySim CSV or<br/>synthetic data")]
+        train["Train + evaluate<br/>time split with embargo"]
+        artifact[("Model + drift references<br/>optional SHA-256 pin")]
+        replay["v2 replay<br/>report + run manifest"]
+        gate["Promotion gate<br/>candidate vs live"]
+    end
+
+    subgraph monitor["Monitoring"]
+        metrics["/metrics + stream textfile<br/>latency · rule hits · PSI drift<br/>shadow · label precision / recall"]
+        prom["Prometheus"]
+        feedback[("Feedback log<br/>served features + label")]
+    end
+
+    client -- "POST /v1/score<br/>POST /v2/score" --> api
+    client -. "POST /v1/labels (delayed)" .-> api
+    api <-- "claim / replay<br/>transaction_id" --> idem
+    api --> v1
+    api --> v2
+    topic --> stream --> v1
+    stream <--> idem
+    v1 <-- "prior events only" --> vel
+    v2 <-- "v2: namespace" --> vel
+    v1 --> decision
+    v2 --> decision
+
+    data --> train --> artifact -. "FRE_MODEL_PATH" .-> v1
+    data --> replay -- "chronological<br/>POST /v2/score" --> api
+    api --> metrics --> prom
+    stream --> metrics
+    api -. "labels joined to<br/>served decisions" .-> feedback
+    feedback -- "retrain" --> train
+    feedback --> gate
+    artifact --> gate
 ```
+
+The same diagram opens the [README](../README.md#start-here); a test keeps the two identical.
+v1 and v2 share the store implementations, never state: v2 keys carry a `v2:` prefix. Labels
+only ever flow into monitoring, the feedback log and offline evaluation, never into a live score.
 
 ## 2. Request flow
 
@@ -52,7 +90,6 @@ sequenceDiagram
         E->>E: risk = w·model + (1−w)·rules
     end
     E->>E: decision via thresholds (APPROVE / REVIEW / BLOCK)
-    E->>S: record(txn)  (after scoring)
     E-->>A: RiskResult
     A-->>C: 200 {risk_score, decision, reasons, rule_hits, top_features, latency_ms}
 ```
@@ -187,7 +224,7 @@ flowchart LR
 |---|---|---|
 | Velocity state | In-process deques by default (idle account keys evicted once every event has left the window, so memory tracks active accounts, not all accounts ever seen; parity-tested against a non-evicting store); `FRE_VELOCITY_BACKEND=redis` shares Redis sorted sets keyed by account (same interface, parity-tested) | Snapshot+record is atomic (lock / one Lua script call, or `WATCH`-`MULTI`); per-account partitioning still needed for a defined order *within* a step |
 | Model | JSON coefficients, pure-Python inference (~µs) | Gradient-boosted trees + TreeSHAP (`--model gbt`); rules as a hard floor via `FRE_RULES_FLOOR` |
-| Retries | Idempotent per `transaction_id`: bounded in-memory replay cache per replica (`FRE_IDEMPOTENCY_CAPACITY`), or shared across replicas with `FRE_IDEMPOTENCY_BACKEND=redis` (`SET NX` lease claims, compare-and-set completion, TTL retention), so a retry landing on any replica replays instead of re-recording velocity | Idempotency for the Kafka consumer path (today sinks must dedupe on `transaction_id`) |
+| Retries | Idempotent per `transaction_id`: bounded in-memory replay cache per replica (`FRE_IDEMPOTENCY_CAPACITY`), or shared across replicas with `FRE_IDEMPOTENCY_BACKEND=redis` (`SET NX` lease claims, compare-and-set completion, TTL retention), so a retry landing on any replica replays instead of re-recording velocity | The Kafka consumer uses the same store, so a redelivered message re-emits its original result; sinks should still dedupe on `transaction_id` because delivery is at-least-once |
 | Throughput | Single uvicorn worker; `/v1/score` and `/v2/score` run inline on the event loop when all state is in memory (`FRE_SCORE_EXECUTION=auto`), in the worker pool with Redis backends (or awaited on the loop with the `redis.asyncio` velocity and idempotency clients via opt-in `FRE_SCORE_EXECUTION=async`); `/ready` returns `503` while a configured Redis backend is unreachable, so a load balancer drains that replica | Horizontal replicas behind a load balancer with the Redis velocity backend |
 | Ingestion | Synchronous HTTP; `fraud_engine.stream` consumes a Kafka topic and produces results/dead letters back to topics (at-least-once), with consumer-group rebalance hooks, graceful SIGTERM shutdown and textfile metrics | Per-partition watermarks; consumer lag in the metrics file |
 | Feedback | `POST /v1/labels` joins labels to served decisions; optional JSONL feedback log of served features + labels; `train --feedback` retrains a candidate for shadow deployment; `fraud_engine.promote` gates candidate vs live on the unseen labelled tail | Scheduled retrain + gate in CI |
