@@ -15,7 +15,9 @@ class TemporalWindowTests(unittest.TestCase):
         ]
 
     def test_groups_same_step_and_purges_boundary_steps(self) -> None:
-        result = split_by_step(self.rows, train_fraction=0.6, validation_fraction=0.2, embargo_steps=1)
+        result = split_by_step(
+            self.rows, train_fraction=0.6, validation_fraction=0.2, embargo_steps=1
+        )
         train = {row["step"] for row in result.train}
         validation = {row["step"] for row in result.validation}
         test = {row["step"] for row in result.test}
@@ -31,23 +33,40 @@ class TemporalWindowTests(unittest.TestCase):
         first = split_by_step(self.rows)
         second = split_by_step(self.rows)
         self.assertEqual(first, second)
-        all_ids = [r["transaction_id"] for part in (first.train, first.validation, first.test) for r in part]
+        all_ids = [
+            row["transaction_id"]
+            for part in (first.train, first.validation, first.test)
+            for row in part
+        ]
         self.assertEqual(len(all_ids), len(set(all_ids)))
         self.assertEqual(len(all_ids) + len(first.embargoed_steps) * 2, len(self.rows))
 
     def test_rejects_invalid_fractions_and_embargo(self) -> None:
-        with self.assertRaises(ValueError):
-            split_by_step(self.rows, train_fraction=0.8, validation_fraction=0.3)
-        with self.assertRaises(ValueError):
-            split_by_step(self.rows, embargo_steps=-1)
-        with self.assertRaises(ValueError):
-            split_by_step(self.rows, embargo_steps=True)
+        for kwargs in (
+            {"train_fraction": 0.8, "validation_fraction": 0.3},
+            {"train_fraction": True},
+            {"validation_fraction": float("nan")},
+            {"validation_fraction": float("inf")},
+            {"train_fraction": "0.6"},
+            {"embargo_steps": -1},
+            {"embargo_steps": True},
+            {"embargo_steps": 1.5},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                split_by_step(self.rows, **kwargs)
 
     def test_rejects_missing_or_invalid_steps(self) -> None:
         with self.assertRaisesRegex(ValueError, "missing"):
             split_by_step([{"transaction_id": "x"}])
-        with self.assertRaisesRegex(ValueError, "invalid"):
-            split_by_step([{"step": True}])
+        for invalid in (True, -1, 1.5, "2"):
+            with self.subTest(step=invalid), self.assertRaisesRegex(ValueError, "invalid"):
+                split_by_step([{"step": invalid}])
+
+    def test_rejects_non_mapping_rows_and_invalid_step_field(self) -> None:
+        with self.assertRaisesRegex(ValueError, "mapping"):
+            split_by_step([None])  # type: ignore[list-item]
+        with self.assertRaisesRegex(ValueError, "step_field"):
+            split_by_step(self.rows, step_field="")
 
     def test_rejects_too_few_steps_for_requested_windows(self) -> None:
         with self.assertRaises(ValueError):
