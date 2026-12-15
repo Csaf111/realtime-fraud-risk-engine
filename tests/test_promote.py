@@ -92,7 +92,10 @@ def test_better_candidate_passes_and_default_window_is_its_unseen_test_window(tr
     assert r["window"]["steps"][0] > split["train_max_step"] + GAP
     assert r["window"]["rows"] == split["test_rows"]
     assert r["candidate"]["pr_auc"] == pytest.approx(cand.metadata["metrics"]["model"]["pr_auc"])
-    assert r["newly_missed_fraud"] == 0  # the constant live model flags nothing
+    assert r["newly_missed_fraud"] == 0  # the constant live model flags nothing, so its
+    assert r["live"]["flagged_count"] == 0  # precision is undefined and there is no gap
+    assert r["live"]["precision"] is None and r["delta"]["precision"] is None
+    assert r["candidate"]["transactions"] == r["window"]["rows"]
     assert 0.0 <= r["agreement"] <= 1.0
 
 

@@ -35,7 +35,9 @@ def test_holdout_keeps_test_separate_and_excludes_embargo():
 
 def test_zero_fraud_population():
     result = evaluate_partition([0.1, 0.2], [0, 0], [0, 1], budgets=(0.5,))
-    assert result["alert_budgets"]["0.5"]["recall"] == 0
+    assert result["alert_budgets"]["0.5"]["recall"] is None
+    assert result["alert_budgets"]["0.5"]["precision"] == 0
+    assert result["average_precision"] is None
 
 
 @pytest.mark.parametrize(

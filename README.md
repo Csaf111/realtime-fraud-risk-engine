@@ -9,6 +9,88 @@ A real-time fraud risk scoring API that **explains every decision**. Send it a
 mobile-money transaction and it returns a risk score, an `APPROVE` / `REVIEW` / `BLOCK`
 decision, and the reasons behind it.
 
+## Start here
+
+**What to look at in two minutes:** how a transaction becomes a decision (diagram), what the
+committed benchmarks produce (table), and what those numbers do *not* show (below the table).
+
+```mermaid
+flowchart LR
+    client["Payment / wallet<br/>service"]
+    topic[["Kafka topic<br/>or JSONL"]]
+
+    subgraph serve["Online scoring"]
+        api["FastAPI<br/>auth · body limit · strict schemas"]
+        stream["Stream consumer<br/>fraud_engine.stream"]
+        idem[("Idempotency store<br/>in-memory or Redis")]
+        vel[("Velocity store<br/>in-memory or Redis")]
+        v1["v1 RiskEngine (retrospective)<br/>17 features · rules R001–R008<br/>+ optional LR / GBT model"]
+        v2["v2 pre-authorisation<br/>rules P001–P006 only"]
+        decision(["APPROVE / REVIEW / BLOCK<br/>+ reason codes"])
+    end
+
+    subgraph offline["Offline, leakage-safe"]
+        data[("PaySim CSV or<br/>synthetic data")]
+        train["Train + evaluate<br/>time split with embargo"]
+        artifact[("Model + drift references<br/>optional SHA-256 pin")]
+        replay["v2 replay<br/>report + run manifest"]
+        gate["Promotion gate<br/>candidate vs live"]
+    end
+
+    subgraph monitor["Monitoring"]
+        metrics["/metrics + stream textfile<br/>latency · rule hits · PSI drift<br/>shadow · label precision / recall"]
+        prom["Prometheus"]
+        feedback[("Feedback log<br/>served features + label")]
+    end
+
+    client -- "POST /v1/score<br/>POST /v2/score" --> api
+    client -. "POST /v1/labels (delayed)" .-> api
+    api <-- "claim / replay<br/>transaction_id" --> idem
+    api --> v1
+    api --> v2
+    topic --> stream --> v1
+    stream <--> idem
+    v1 <-- "prior events only" --> vel
+    v2 <-- "v2: namespace" --> vel
+    v1 --> decision
+    v2 --> decision
+
+    data --> train --> artifact -. "FRE_MODEL_PATH" .-> v1
+    data --> replay -- "chronological<br/>POST /v2/score" --> api
+    api --> metrics --> prom
+    stream --> metrics
+    api -. "labels joined to<br/>served decisions" .-> feedback
+    feedback -- "retrain" --> train
+    feedback --> gate
+    artifact --> gate
+```
+
+More detail: [architecture](docs/architecture.md) ·
+[leakage controls](docs/leakage-safe-preprocessing.md) ·
+[v2 pre-authorisation contract](docs/preauthorisation-v2.md) ·
+[replay benchmark](docs/paysim-preauth-replay.md) · [threat model](docs/threat-model.md)
+
+### Results summary
+
+| Policy, data | Transactions | Fraud prevalence | Review rate | Precision | Recall | Average precision | Calibration |
+|---|---|---|---|---|---|---|---|
+| v2 rules, fixture replay (A) | 26 | 23.08% (6/26) | 15.38% (4/26) | 0.750 (3/4) | 0.500 (3/6) | n/a (not computed) | n/a (not a probability) |
+| v1 rules only, synthetic test window (B) | 1600 | 1.125% (18/1600) | 3.1875% (51/1600) | 0.353 (18/51) | 1.000 (18/18) | 0.447 | n/a (not a probability) |
+| v1 logistic model, synthetic test window (B) | 1600 | 1.125% (18/1600) | 1.125% (18/1600) | 1.000 (18/18) | 1.000 (18/18) | 1.000 | ECE 0.0004 |
+
+Reproduce: **(A)** `make replay-fixture`, which sends 26 hand-built rows through the real
+`/v2/score` app (REVIEW and BLOCK count as flagged). **(B)** `make train-synthetic`, which trains
+on generated data and tests on a later window after a 24-step embargo (flagged = score ≥ 0.5).
+
+**Limitations.** All data here is synthetic, so none of this is evidence of production
+performance. The generated data is almost perfectly separable, which is why the model looks
+perfect: (B) proves the pipeline runs, not that the model is good. The fixture is built to
+hit every code path, and 26 rows support no performance claim. A and B use different data and
+must not be ranked against each other. Rule scores are heuristic points, not calibrated
+probabilities.
+
+## Overview
+
 The scoring has two layers:
 
 1. **Transparent rules** (R001–R008), points-based, readable by an analyst. These work
@@ -33,6 +115,8 @@ See [the decision-time contract](docs/decision-time-contract.md) and
 
 ## Contents
 
+- [Start here](#start-here)
+- [Overview](#overview)
 - [Quick start](#quick-start)
 - [API](#api)
 - [How scoring works](#how-scoring-works)
@@ -490,7 +574,9 @@ you need a strict order.
    ```
 
 `train.py` always prints **model vs rules-only** metrics (ROC-AUC, PR-AUC, precision,
-recall) on a future, gapped test window. It also writes `models/baseline.metrics.json`
+recall) on a future, gapped test window, with the counts behind each rate (transactions,
+flagged, confusion matrix). A metric whose denominator is zero is `null`, never `0`: a model
+that flags nothing has undefined precision, not 0% precision. It also writes `models/baseline.metrics.json`
 with the split boundaries and the leakage report.
 
 ### Probability calibration (Brier, reliability bins)
@@ -502,7 +588,7 @@ also reports calibration of the model's probabilities on the same test window
 CI data, which is nearly separable, it looks like this; expect far larger gaps on PaySim:
 
 ```
-Calibration (test window): Brier=0.0000 skill=0.998 ECE=0.0019 mean score=0.0156 vs fraud rate=0.0137
+Calibration (test window): Brier=0.0000 skill=1.000 ECE=0.0004 mean score=0.0116 vs fraud rate=0.0112
 ```
 
 - `brier`, with `brier_reference` (always predicting the window's fraud rate) and
@@ -550,7 +636,7 @@ python -m fraud_engine.train --data data/raw/paysim.csv \
 Thresholds are picked on the most recent `--validation-frac` (default 20%) of the
 training window using only the served score distribution (no labels), then evaluated on
 the held-out test window: `alert_budget.test` in the metrics JSON reports the realised
-alert rate, precision and recall at each level. Scores are computed with the same
+alert count, alert rate, precision and recall at each level. Scores are computed with the same
 `blend_risk` the API uses, so set `--model-weight` to your `FRE_MODEL_WEIGHT` (and
 `--rules-floor` to your `FRE_RULES_FLOOR`).
 
@@ -619,23 +705,9 @@ revoke, watermark reset on assign, `fre_stream_rebalances_total`). Details and o
 
 ## Architecture
 
-Full diagrams (system context, request sequence, training pipeline, scoring, CI/CD) are in
+The component diagram is at the top, in [Start here](#start-here). Request sequences, the
+training pipeline, scoring, CI/CD and scaling notes are in
 [docs/architecture.md](docs/architecture.md).
-
-```mermaid
-flowchart LR
-    client["Payment service"] -- "POST /v1/score" --> api["FastAPI"]
-    api --> eng["RiskEngine"]
-    eng --> st[("v1 VelocityStore")]
-    eng --> rules["Rules R001–R008"]
-    eng --> lr["v1 logistic / GBT model<br/>(optional)"]
-    client -- "POST /v2/score" --> api
-    api --> preauth["PreAuth rules v2<br/>P001–P006"]
-    preauth --> st2[("v2 namespaced velocity")]
-    eng -- "score · decision · reasons" --> client
-    preauth -- "heuristic score · decision · reasons" --> client
-    csv[("PaySim CSV")] --> pipe["Leakage-safe v1 pipeline"] --> art[("baseline.json")] -.-> lr
-```
 
 ## Testing
 
@@ -657,6 +729,8 @@ make lint typecheck
 | `test_idempotency_redis.py` | Shared idempotency (fakeredis): cross-replica replay and `409`, waiting duplicates, lease expiry/takeover, TTL, two API replicas recording velocity once |
 | `test_idempotency_redis_async.py` | Async Redis idempotency client (`redis.asyncio`, fakeredis): replays/conflicts across sync and async clients, byte-compatible entries, waiting duplicates that don't block the loop, lease takeover, `WATCH` retries/give-up, `FRE_SCORE_EXECUTION=async` + `FRE_IDEMPOTENCY_BACKEND=redis` API with no worker-pool use, async and threadpool replicas sharing replays, `503` on an in-flight duplicate |
 | `test_replay_fixture.py` | Committed synthetic fixture replayed through the real in-process `/v2` app: golden report byte-for-byte, fresh runs identical, only decision-time fields reach the endpoint, full redelivery replays without mutating velocity, same id + different payload → `409`, `--in-process` CLI |
+| `test_evaluation.py` | Shared outcome report: counts behind every rate, undefined vs zero, scikit-learn parity, single-class windows stay valid JSON |
+| `test_showcase_docs.py` | README replay results match the golden report; README and architecture doc share one diagram |
 | `test_rules.py` | Each rule, capping, ordering, configurable thresholds |
 | `test_model.py` | Contributions sum to the logit, persistence, schema guards |
 | `test_numeric_stress.py` | Numerical stress: every schema-valid extreme (amounts and balances at `0`, `1`, `float max`, all types, overflowed velocity sums) gives finite features, saturation leaves ordinary values bit-for-bit unchanged, LR/GBT artifacts that can overflow are rejected at load, runtime overflow fails closed, near-max requests and poisoned windows score `200` on v1 (LR and GBT) and v2 |
@@ -769,6 +843,7 @@ are in [docs/cicd.md](docs/cicd.md).
 │   ├── artifacts.py       Model artifact loader (dispatch on model_type)
 │   ├── preprocessing.py   Leakage-safe PaySim pipeline + checks
 │   ├── train.py           Training CLI
+│   ├── evaluation.py      Shared offline metrics: counts + rates, undefined = null
 │   ├── promote.py         Offline promotion gate: candidate vs live on labelled feedback
 │   ├── synthetic.py       PaySim-shaped generator for CI
 │   ├── schemas.py         Pydantic request/response models
@@ -793,6 +868,7 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Rules as a hard score floor for the model blend (`FRE_RULES_FLOOR`, `--rules-floor`)
 - [x] Threshold selection from an alert budget on a validation window (`--review-budget` / `--block-budget`)
 - [x] Probability calibration report on the test window: Brier score / skill, ECE and reliability bins (`calibration` in the training metrics JSON)
+- [x] One reporting contract for every offline evaluator (training, alert budgets, temporal holdout, promotion gate, replay): counts beside each rate, undefined metrics `null` instead of `0` (`fraud_engine.evaluation`)
 - [x] Kafka consumer mode for streaming ingestion (consume + produce-back: `--output-topic`; stream metrics: `--metrics-file`; consumer-group rebalance hooks: `RebalanceListener`)
   - [x] Graceful SIGTERM / SIGINT shutdown: finish and commit the message in hand, close the consumer (prompt group leave), flush metrics; a second signal exits at once (`ShutdownSignal`, `consume_and_close`)
   - [x] Idempotent redelivery: an at-least-once redelivered `transaction_id` re-emits its original result without re-recording velocity; same id + different payload is dead-lettered as `conflict` (same `FRE_IDEMPOTENCY_*` store as the API, `fre_stream_replayed_total`)

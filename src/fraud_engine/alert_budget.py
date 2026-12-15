@@ -10,14 +10,16 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from .evaluation import ratio
+
 
 @dataclass(frozen=True)
 class BudgetMetrics:
     budget_fraction: float
     alerts: int
     actual_fraction: float
-    precision: float
-    recall: float
+    precision: float | None  # None: the budget allowed no alerts
+    recall: float | None  # None: the holdout has no fraud
     captured_fraud: int
     total_fraud: int
     threshold: float | None
@@ -72,8 +74,8 @@ def evaluate_alert_budgets(
                 budget_fraction=float(budget),
                 alerts=k,
                 actual_fraction=k / n,
-                precision=captured / k if k else 0.0,
-                recall=captured / fraud_total if fraud_total else 0.0,
+                precision=ratio(captured, k),
+                recall=ratio(captured, fraud_total),
                 captured_fraud=captured,
                 total_fraud=fraud_total,
                 threshold=float(scores[ranking[k - 1]]) if k else None,

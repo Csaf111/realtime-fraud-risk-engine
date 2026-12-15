@@ -26,6 +26,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Protocol
 
+from fraud_engine.evaluation import outcome_report
+
 MANIFEST_SCHEMA_VERSION = 1
 REQUIRED = {"step", "type", "amount", "nameOrig", "oldbalanceOrg", "nameDest", "isFraud"}
 ALLOWED_TYPES = {"CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER"}
@@ -416,32 +418,9 @@ def build_manifest(
 
 
 def evaluate(rows: list[tuple[int, int]]) -> dict[str, Any]:
-    tp = fp = fn = tn = 0
-    for label, flagged in rows:
-        if label and flagged:
-            tp += 1
-        elif not label and flagged:
-            fp += 1
-        elif label and not flagged:
-            fn += 1
-        else:
-            tn += 1
-    total = len(rows)
-    fraud = tp + fn
-    flagged = tp + fp
+    """Counts and rates for ``(label, flagged)`` rows; undefined rates are ``None``."""
     return {
-        "transactions": total,
-        "fraud_prevalence": fraud / total if total else 0.0,
-        "flagged_count": flagged,
-        "review_rate": flagged / total if total else 0.0,
-        "precision": tp / flagged if flagged else None,
-        "recall": tp / fraud if fraud else None,
-        "confusion": {
-            "true_positive": tp,
-            "false_positive": fp,
-            "false_negative": fn,
-            "true_negative": tn,
-        },
+        **outcome_report(rows),
         "note": (
             "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, "
             "not calibrated probabilities."
