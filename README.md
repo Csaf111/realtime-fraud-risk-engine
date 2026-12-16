@@ -33,7 +33,7 @@ flowchart LR
         data[("PaySim CSV or<br/>synthetic data")]
         train["Train + evaluate<br/>time split with embargo"]
         artifact[("Model + drift references<br/>optional SHA-256 pin")]
-        replay["v2 replay<br/>report + run manifest"]
+        replay["v2 replay vs amount baseline<br/>report + run manifest"]
         gate["Promotion gate<br/>candidate vs live"]
     end
 
@@ -74,18 +74,21 @@ More detail: [architecture](docs/architecture.md) ·
 
 | Policy, data | Transactions | Fraud prevalence | Review rate | Precision | Recall | Average precision | Calibration |
 |---|---|---|---|---|---|---|---|
-| v2 rules, fixture replay (A) | 26 | 23.08% (6/26) | 15.38% (4/26) | 0.750 (3/4) | 0.500 (3/6) | n/a (not computed) | n/a (not a probability) |
+| v2 rules, fixture replay (A) | 26 | 23.08% (6/26) | 15.38% (4/26) | 0.750 (3/4) | 0.500 (3/6) | 0.602 | n/a (not a probability) |
+| Baseline: amount ≥ 200,000, same fixture (A) | 26 | 23.08% (6/26) | 11.54% (3/26) | 0.667 (2/3) | 0.333 (2/6) | 0.443 | n/a (not a probability) |
 | v1 rules only, synthetic test window (B) | 1600 | 1.125% (18/1600) | 3.1875% (51/1600) | 0.353 (18/51) | 1.000 (18/18) | 0.447 | n/a (not a probability) |
 | v1 logistic model, synthetic test window (B) | 1600 | 1.125% (18/1600) | 1.125% (18/1600) | 1.000 (18/18) | 1.000 (18/18) | 1.000 | ECE 0.0004 |
 
 Reproduce: **(A)** `make replay-fixture`, which sends 26 hand-built rows through the real
-`/v2/score` app (REVIEW and BLOCK count as flagged). **(B)** `make train-synthetic`, which trains
+`/v2/score` app (REVIEW and BLOCK count as flagged) and compares it with
+[one fixed amount rule](docs/paysim-preauth-replay.md#baseline-comparison). **(B)** `make train-synthetic`, which trains
 on generated data and tests on a later window after a 24-step embargo (flagged = score ≥ 0.5).
 
 **Limitations.** All data here is synthetic, so none of this is evidence of production
 performance. The generated data is almost perfectly separable, which is why the model looks
 perfect: (B) proves the pipeline runs, not that the model is good. The fixture is built to
-hit every code path, and 26 rows support no performance claim. A and B use different data and
+hit every code path (including fraud the amount rule cannot see), so v2 beating the baseline
+there is by construction, and 26 rows support no performance claim. A and B use different data and
 must not be ranked against each other. Rule scores are heuristic points, not calibrated
 probabilities.
 
@@ -729,6 +732,7 @@ make lint typecheck
 | `test_idempotency_redis.py` | Shared idempotency (fakeredis): cross-replica replay and `409`, waiting duplicates, lease expiry/takeover, TTL, two API replicas recording velocity once |
 | `test_idempotency_redis_async.py` | Async Redis idempotency client (`redis.asyncio`, fakeredis): replays/conflicts across sync and async clients, byte-compatible entries, waiting duplicates that don't block the loop, lease takeover, `WATCH` retries/give-up, `FRE_SCORE_EXECUTION=async` + `FRE_IDEMPOTENCY_BACKEND=redis` API with no worker-pool use, async and threadpool replicas sharing replays, `503` on an in-flight duplicate |
 | `test_replay_fixture.py` | Committed synthetic fixture replayed through the real in-process `/v2` app: golden report byte-for-byte, fresh runs identical, only decision-time fields reach the endpoint, full redelivery replays without mutating velocity, same id + different payload → `409`, `--in-process` CLI |
+| `test_baseline.py` | Amount baseline and paired comparison: threshold semantics, who-flagged-what counts, tied-score average precision vs scikit-learn, undefined metrics `null`, flipped labels and post-event columns never change either policy's flags |
 | `test_evaluation.py` | Shared outcome report: counts behind every rate, undefined vs zero, scikit-learn parity, single-class windows stay valid JSON |
 | `test_showcase_docs.py` | README replay results match the golden report; README and architecture doc share one diagram |
 | `test_rules.py` | Each rule, capping, ordering, configurable thresholds |
@@ -844,6 +848,7 @@ are in [docs/cicd.md](docs/cicd.md).
 │   ├── preprocessing.py   Leakage-safe PaySim pipeline + checks
 │   ├── train.py           Training CLI
 │   ├── evaluation.py      Shared offline metrics: counts + rates, undefined = null
+│   ├── baseline.py        Fixed amount-threshold baseline the v2 replay is compared with
 │   ├── promote.py         Offline promotion gate: candidate vs live on labelled feedback
 │   ├── synthetic.py       PaySim-shaped generator for CI
 │   ├── schemas.py         Pydantic request/response models
@@ -893,6 +898,7 @@ are in [docs/cicd.md](docs/cicd.md).
   - [x] Reproducible replay run manifest: dataset SHA-256 / size / step range, replay parameters, served rulebook digest, model versions and git revision in the PaySim replay report, no timestamps or secrets ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 1)
   - [x] Fixture-backed integration through the real app: committed synthetic fixture, `--in-process` replay against a fresh `/v2` app with isolated state (`make replay-fixture`), golden report checked byte-for-byte in CI, redelivery and `409` conflict through the served path ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 2)
   - [x] Explicit transport-failure semantics for the replay: bounded retries with backoff on `429`/`502`/`503`/`504`, connection errors and timeouts, resending the identical payload so idempotency absorbs a lost-after-commit response; other errors and exhausted retries fail closed with no report (`--max-attempts`, `--retry-backoff`, `--timeout`, `manifest.replay.retry`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 3)
+  - [x] Decision-time baseline comparison in the replay report: one fixed amount rule on the same payments, counts of fraud and legitimate payments flagged by both / either / neither policy, and tie-aware average precision overall and per transaction type (`--baseline-amount`, `baseline_comparison`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), baseline slice)
 - [x] Overflow-safe numerics: features saturate at `±float max` so schema-valid near-max amounts/balances (or a velocity window summing past it) can't make an account or destination return `500`; artifacts that can overflow the log-odds are rejected at load, runtime overflow fails closed
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
