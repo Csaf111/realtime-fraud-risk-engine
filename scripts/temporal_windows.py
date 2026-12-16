@@ -5,6 +5,7 @@ sharing a step cannot be split across windows. A configurable number of whole st
 purged at each boundary (an embargo). This utility does not fit preprocessing or thresholds;
 callers must fit those using the training window only.
 """
+
 from __future__ import annotations
 
 import math
@@ -48,11 +49,7 @@ def split_by_step(
             raise ValueError(f"{name} must be a finite number between 0 and 1")
     if train_fraction + validation_fraction >= 1:
         raise ValueError("train and validation fractions must sum to less than 1")
-    if (
-        isinstance(embargo_steps, bool)
-        or not isinstance(embargo_steps, int)
-        or embargo_steps < 0
-    ):
+    if isinstance(embargo_steps, bool) or not isinstance(embargo_steps, int) or embargo_steps < 0:
         raise ValueError("embargo_steps must be a non-negative integer")
     if not isinstance(step_field, str) or not step_field:
         raise ValueError("step_field must be a non-empty string")
@@ -75,7 +72,9 @@ def split_by_step(
     train_end = int(count * train_fraction)
     validation_end = int(count * (train_fraction + validation_fraction))
     if train_end < 1 or validation_end <= train_end or validation_end >= count:
-        raise ValueError("not enough distinct steps for non-empty train, validation and test windows")
+        raise ValueError(
+            "not enough distinct steps for non-empty train, validation and test windows"
+        )
 
     train_steps = steps[:train_end]
     validation_start = train_end + embargo_steps

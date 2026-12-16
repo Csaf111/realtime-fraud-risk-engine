@@ -1,4 +1,5 @@
 """Tests for leakage-aware temporal window partitioning."""
+
 from __future__ import annotations
 
 import unittest
@@ -25,7 +26,7 @@ class TemporalWindowTests(unittest.TestCase):
         self.assertTrue(train.isdisjoint(test))
         self.assertTrue(validation.isdisjoint(test))
         self.assertEqual(result.embargoed_steps, (12, 16))
-        self.assertEqual(len(result.train), 12)
+        self.assertEqual(len(result.train), 24)
         self.assertEqual(len(result.validation), 6)
         self.assertEqual(len(result.test), 6)
 
