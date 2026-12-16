@@ -12,6 +12,7 @@
     "true_negative": 19
   },
   "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
+  "average_precision": 0.6024496336996337,
   "decisions": {
     "APPROVE": 22,
     "BLOCK": 1,
@@ -31,7 +32,8 @@
         "false_negative": 0,
         "true_negative": 2
       },
-      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities."
+      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
+      "average_precision": null
     },
     "CASH_OUT": {
       "transactions": 6,
@@ -46,7 +48,8 @@
         "false_negative": 1,
         "true_negative": 4
       },
-      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities."
+      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
+      "average_precision": 0.8333333333333333
     },
     "DEBIT": {
       "transactions": 2,
@@ -61,7 +64,8 @@
         "false_negative": 0,
         "true_negative": 2
       },
-      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities."
+      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
+      "average_precision": null
     },
     "PAYMENT": {
       "transactions": 6,
@@ -76,7 +80,8 @@
         "false_negative": 1,
         "true_negative": 5
       },
-      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities."
+      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
+      "average_precision": 0.16666666666666666
     },
     "TRANSFER": {
       "transactions": 10,
@@ -91,8 +96,58 @@
         "false_negative": 1,
         "true_negative": 6
       },
-      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities."
+      "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
+      "average_precision": 0.6555555555555556
     }
+  },
+  "baseline_comparison": {
+    "baseline": {
+      "name": "amount_threshold",
+      "rule": "flag when amount >= amount_threshold",
+      "amount_threshold": 200000.0,
+      "inputs": [
+        "amount"
+      ],
+      "threshold_selection": "fixed before the run; not fitted to labels or this sample",
+      "transactions": 26,
+      "fraud_prevalence": 0.23076923076923078,
+      "flagged_count": 3,
+      "review_rate": 0.11538461538461539,
+      "precision": 0.6666666666666666,
+      "recall": 0.3333333333333333,
+      "confusion": {
+        "true_positive": 2,
+        "false_positive": 1,
+        "false_negative": 4,
+        "true_negative": 19
+      }
+    },
+    "average_precision": {
+      "policy": 0.6024496336996337,
+      "baseline": 0.443121693121693,
+      "fraud_count": 6,
+      "ranked_by": {
+        "policy": "risk_score",
+        "baseline": "amount"
+      }
+    },
+    "agreement": {
+      "fraud": {
+        "transactions": 6,
+        "flagged_by_both": 2,
+        "flagged_by_policy_only": 1,
+        "flagged_by_baseline_only": 0,
+        "flagged_by_neither": 3
+      },
+      "legitimate": {
+        "transactions": 20,
+        "flagged_by_both": 0,
+        "flagged_by_policy_only": 1,
+        "flagged_by_baseline_only": 1,
+        "flagged_by_neither": 18
+      }
+    },
+    "note": "The policies flag different numbers of payments: read precision and recall with the flagged counts. Neither ranking score is a fraud probability."
   },
   "source": "paysim_preauth_fixture.csv",
   "scoring_endpoint": "/v2/score",

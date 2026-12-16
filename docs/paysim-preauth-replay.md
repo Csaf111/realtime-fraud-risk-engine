@@ -129,8 +129,46 @@ byte-identical to the golden; outages longer than the policy and `409` conflicts
 - `artifacts/preauth-replay.jsonl`: one scored row per successful API response.
 - `artifacts/preauth-replay-report.json`: overall decision counts, fraud prevalence, review rate,
   precision, recall and confusion matrix, plus the same metrics grouped independently by
-  transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`), and the run
-  manifest described below.
+  transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`), average precision
+  overall and per type, the baseline comparison and the run manifest described below.
+
+## Baseline comparison
+
+`baseline_comparison` answers "would one obvious rule have done as well?". The baseline
+(`fraud_engine.baseline`) flags every payment with `amount >= 200000` and nothing else. It
+uses only the amount already sent to `/v2/score`, so it respects the same decision-time
+boundary, and it runs on exactly the same payments.
+
+The threshold equals the default P002 setting and is fixed before the run. Override it with
+`--baseline-amount`, but choose the value before looking at results: picking the one that
+scores best on the evaluated sample would fit the baseline to its own test data. The value
+used is recorded in the report.
+
+| Field | Meaning |
+|---|---|
+| `baseline` | The rule and threshold, then the same counts and rates the policy gets |
+| `average_precision` | Threshold-free ranking quality: v2 ranked by `risk_score`, the baseline by `amount`. Tied scores form one group, so row order cannot change it |
+| `agreement.fraud`, `agreement.legitimate` | How many payments both, only v2, only the baseline, or neither flagged |
+
+On the committed fixture (6 frauds, 20 legitimate payments):
+
+| | v2 rules | Amount ≥ 200,000 |
+|---|---|---|
+| Flagged | 4/26 | 3/26 |
+| Precision | 0.750 (3/4) | 0.667 (2/3) |
+| Recall | 0.500 (3/6) | 0.333 (2/6) |
+| Average precision | 0.602 | 0.443 |
+| Fraud only this policy flagged | 1 | 0 |
+| Legitimate payments only this policy flagged | 1 | 1 |
+
+Both policies miss the other 3 frauds. The fixture deliberately contains a small-value fraud
+that only balance and velocity rules can see, so v2 coming out ahead here is by construction:
+it shows that the comparison works, not that v2 is better. A meaningful comparison needs a
+full PaySim run, and even that measures simulated fraud only.
+
+The two policies flag different numbers of payments, so never read recall without the
+flagged count. Average precision is `null` for any group without fraud, and v2 scores take
+few distinct values, so large tied groups are normal.
 
 ## Run manifest
 

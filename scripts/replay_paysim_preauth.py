@@ -26,6 +26,12 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Protocol
 
+from fraud_engine.baseline import (
+    DEFAULT_AMOUNT_THRESHOLD,
+    AmountBaseline,
+    compare_with_baseline,
+    ranking_quality,
+)
 from fraud_engine.evaluation import outcome_report
 
 MANIFEST_SCHEMA_VERSION = 1
@@ -444,12 +450,16 @@ def run(
     service: ReplayService | None = None,
     retry: RetryPolicy | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    baseline: AmountBaseline | None = None,
 ) -> dict[str, Any]:
     """Replay ``input_path`` in source order; ``service`` replaces the HTTP client.
 
     Transient scoring failures are retried per ``retry`` (default :class:`RetryPolicy`)
     with the identical payload; how many retries a run needed is printed to stderr, not
     written to the report, so the report stays a function of the inputs alone.
+
+    ``baseline`` is evaluated on the amounts actually sent to the API, so it sees nothing
+    the served policy did not.
     """
     retry = retry or RetryPolicy()
     retries = 0
@@ -467,6 +477,9 @@ def run(
     counts: Counter[str] = Counter()
     labels_and_flags: list[tuple[int, int]] = []
     labels_by_type: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    scores: list[float] = []
+    amounts: list[float] = []
+    rows_by_type: dict[str, list[int]] = defaultdict(list)
     previous_step = -1
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with (
@@ -501,7 +514,10 @@ def run(
             if decision not in {"APPROVE", "REVIEW", "BLOCK"}:
                 raise RuntimeError(f"unexpected decision {decision!r}")
             flagged = int(decision != "APPROVE")
+            rows_by_type[payload["type"]].append(len(labels_and_flags))
             labels_and_flags.append((label, flagged))
+            scores.append(result.get("risk_score"))  # missing: average precision rejects it
+            amounts.append(payload["amount"])
             labels_by_type[payload["type"]].append((label, flagged))
             counts[decision] += 1
             if result.get("model_version") is not None:
@@ -521,9 +537,22 @@ def run(
                 )
                 + "\n"
             )
+    labels = [label for label, _ in labels_and_flags]
     report = evaluate(labels_and_flags)
+    report["average_precision"] = ranking_quality(scores, labels)
     report["decisions"] = dict(sorted(counts.items()))
     report["by_transaction_type"] = evaluate_by_type(labels_by_type)
+    for txn_type, rows in rows_by_type.items():
+        report["by_transaction_type"][txn_type]["average_precision"] = ranking_quality(
+            [scores[i] for i in rows], [labels[i] for i in rows]
+        )
+    report["baseline_comparison"] = compare_with_baseline(
+        labels=labels,
+        policy_flags=[bool(flagged) for _, flagged in labels_and_flags],
+        policy_scores=scores,
+        amounts=amounts,
+        baseline=baseline,
+    )
     report["source"] = input_path.name
     report["scoring_endpoint"] = "/v2/score"
     report["manifest"] = build_manifest(
@@ -586,6 +615,13 @@ def main() -> None:
         help="Seconds before the first retry, doubling each time (default: %(default)s)",
     )
     parser.add_argument(
+        "--baseline-amount",
+        type=float,
+        default=DEFAULT_AMOUNT_THRESHOLD,
+        help="Amount at or above which the comparison baseline flags a payment; fix it "
+        "before looking at results (default: %(default)s)",
+    )
+    parser.add_argument(
         "--code-revision",
         help="Record this revision in the manifest instead of asking git (e.g. in CI exports)",
     )
@@ -602,6 +638,10 @@ def main() -> None:
         retry = RetryPolicy(args.max_attempts, args.retry_backoff)
     except ValueError as exc:
         parser.error(f"invalid retry policy: {exc}")
+    try:
+        baseline = AmountBaseline(args.baseline_amount)
+    except ValueError as exc:
+        parser.error(str(exc))
     key = os.getenv("FRE_REPLAY_HMAC_KEY")
     if not key or len(key) < 32:
         parser.error("FRE_REPLAY_HMAC_KEY must be set to at least 32 characters")
@@ -620,6 +660,7 @@ def main() -> None:
                     code,
                     service=service,
                     retry=retry,
+                    baseline=baseline,
                 )
         else:
             api_key = os.getenv("FRE_API_KEY")
@@ -633,6 +674,7 @@ def main() -> None:
                 code,
                 service=HttpService(args.endpoint, api_key, args.timeout),
                 retry=retry,
+                baseline=baseline,
             )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"replay failed: {exc}", file=sys.stderr)
