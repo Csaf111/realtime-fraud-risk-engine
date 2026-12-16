@@ -21,7 +21,7 @@ flowchart LR
         data[("PaySim CSV or<br/>synthetic data")]
         train["Train + evaluate<br/>time split with embargo"]
         artifact[("Model + drift references<br/>optional SHA-256 pin")]
-        replay["v2 replay<br/>report + run manifest"]
+        replay["v2 replay vs amount baseline<br/>report + run manifest"]
         gate["Promotion gate<br/>candidate vs live"]
     end
 
