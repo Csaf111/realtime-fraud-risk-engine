@@ -747,6 +747,7 @@ make lint typecheck
 | `test_preauth_rules.py` | v2 contract rejection, rule scoring, API-key scope, idempotency and v1/v2 state isolation |
 | `test_metrics.py` | Rule-hit counters, cumulative score histogram, no identifiers in labels |
 | `test_thresholds.py` | Alert-budget threshold selection: ties, saturation, ordering, test-window evaluation |
+| `test_exact_shares.py` | Review capacities and chronological split sizes match the decimal as written where float arithmetic is off by one |
 | `test_drift.py` | PSI maths, score reference round-trip and validation, rolling window, `/metrics` export, label-independent reference from the training window |
 | `test_outcomes.py` | Delayed-label join: matched/unknown/duplicate, bounded buffers, rolling precision/recall, `/v1/labels`, labels never change later scores |
 | `test_feedback.py` | Feedback log: record round-trip and contract validation, time-ordered deduped dataset without metadata, best-effort writes, logged vector equals the online features end to end |
@@ -874,6 +875,7 @@ are in [docs/cicd.md](docs/cicd.md).
 - [x] Threshold selection from an alert budget on a validation window (`--review-budget` / `--block-budget`)
 - [x] Probability calibration report on the test window: Brier score / skill, ECE and reliability bins (`calibration` in the training metrics JSON)
 - [x] One reporting contract for every offline evaluator (training, alert budgets, temporal holdout, promotion gate, replay): counts beside each rate, undefined metrics `null` instead of `0` (`fraud_engine.evaluation`)
+  - [x] Exact review capacities and split sizes: shares are computed on the decimal as written, so a 7% budget on 100 payments is 7 alerts, not the 8 that float rounding gives (`share_of`); configurable budgets and clean failures in the holdout CLI (`--budget`, exit status 2)
 - [x] Kafka consumer mode for streaming ingestion (consume + produce-back: `--output-topic`; stream metrics: `--metrics-file`; consumer-group rebalance hooks: `RebalanceListener`)
   - [x] Graceful SIGTERM / SIGINT shutdown: finish and commit the message in hand, close the consumer (prompt group leave), flush metrics; a second signal exits at once (`ShutdownSignal`, `consume_and_close`)
   - [x] Idempotent redelivery: an at-least-once redelivered `transaction_id` re-emits its original result without re-recording velocity; same id + different payload is dead-lettered as `conflict` (same `FRE_IDEMPOTENCY_*` store as the API, `fre_stream_replayed_total`)

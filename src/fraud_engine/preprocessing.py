@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .evaluation import exact_fraction, share_of
 from .features import FEATURE_NAMES, compute_features
 from .rules import RuleContext, evaluate_rules
 from .state import VelocityStore, snapshot_and_record
@@ -158,7 +159,7 @@ def temporal_split(
     if not 0 < test_frac < 1:
         raise ValueError("test_frac must be between 0 and 1")
     frame = frame.sort_values("step", kind="mergesort").reset_index(drop=True)
-    cutoff_idx = int(len(frame) * (1 - test_frac))
+    cutoff_idx = share_of(len(frame), 1 - exact_fraction(test_frac))
     cutoff_step = int(frame["step"].iloc[max(cutoff_idx - 1, 0)])
     train = frame[frame["step"] <= cutoff_step]
     test = frame[frame["step"] > cutoff_step + gap_steps]

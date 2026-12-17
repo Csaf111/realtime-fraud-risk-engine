@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from itertools import pairwise
 from math import isfinite
 
+from .evaluation import exact_fraction, share_of
+
 
 @dataclass(frozen=True)
 class HoldoutSplit:
@@ -47,7 +49,7 @@ def chronological_holdout(
         raise ValueError("Fractions must be finite")
     if not (0 < train_fraction < 1 and 0 < validation_fraction < 1):
         raise ValueError("Fractions must be between zero and one")
-    if train_fraction + validation_fraction >= 1:
+    if exact_fraction(train_fraction) + exact_fraction(validation_fraction) >= 1:
         raise ValueError("Fractions must leave a test partition")
     if isinstance(embargo_steps, bool) or not isinstance(embargo_steps, int):
         raise ValueError("embargo_steps must be a nonnegative integer")
@@ -62,8 +64,8 @@ def chronological_holdout(
 
     distinct = sorted(set(steps))
     n = len(distinct)
-    train_end = int(n * train_fraction)
-    validation_end = train_end + int(n * validation_fraction)
+    train_end = share_of(n, train_fraction)
+    validation_end = train_end + share_of(n, validation_fraction)
     if train_end == 0 or validation_end == train_end or validation_end >= n:
         raise ValueError("Not enough distinct steps for all partitions")
 

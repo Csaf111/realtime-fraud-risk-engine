@@ -13,6 +13,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from fraud_engine.evaluation import exact_fraction, share_of
+
 
 @dataclass(frozen=True)
 class TemporalWindows:
@@ -47,7 +49,8 @@ def split_by_step(
             or not 0 < value < 1
         ):
             raise ValueError(f"{name} must be a finite number between 0 and 1")
-    if train_fraction + validation_fraction >= 1:
+    before_test = exact_fraction(train_fraction) + exact_fraction(validation_fraction)
+    if before_test >= 1:
         raise ValueError("train and validation fractions must sum to less than 1")
     if isinstance(embargo_steps, bool) or not isinstance(embargo_steps, int) or embargo_steps < 0:
         raise ValueError("embargo_steps must be a non-negative integer")
@@ -69,8 +72,8 @@ def split_by_step(
 
     steps = sorted(by_step)
     count = len(steps)
-    train_end = int(count * train_fraction)
-    validation_end = int(count * (train_fraction + validation_fraction))
+    train_end = share_of(count, train_fraction)
+    validation_end = share_of(count, before_test)
     if train_end < 1 or validation_end <= train_end or validation_end >= count:
         raise ValueError(
             "not enough distinct steps for non-empty train, validation and test windows"
