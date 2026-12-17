@@ -46,8 +46,8 @@ def evaluate_alert_budgets(
 
     Select exactly floor(N * budget) highest scores (the decimal budget as written, see
     ``evaluation.share_of``); stable index tie-breaking makes results reproducible.
-    This is a *ranking evaluation*, not a deployable score threshold: ties at the boundary require a separate
-    deterministic production tie-breaker or capacity limiter.
+    This is a *ranking evaluation*, not a deployable score threshold: ties at the
+    boundary require a separate deterministic production tie-breaker or capacity limiter.
     """
     if not scores or len(scores) != len(labels):
         raise ValueError("scores and labels must be nonempty and equal length")
