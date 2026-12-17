@@ -10,7 +10,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .evaluation import ratio
+from .evaluation import ratio, share_of
 
 
 @dataclass(frozen=True)
@@ -44,9 +44,9 @@ def evaluate_alert_budgets(
 ) -> list[BudgetMetrics]:
     """Report precision/recall at fixed review capacities.
 
-    Select exactly floor(N * budget) highest scores; stable index tie-breaking
-    makes results reproducible. This is a *ranking evaluation*, not a
-    deployable score threshold: ties at the boundary require a separate
+    Select exactly floor(N * budget) highest scores (the decimal budget as written, see
+    ``evaluation.share_of``); stable index tie-breaking makes results reproducible.
+    This is a *ranking evaluation*, not a deployable score threshold: ties at the boundary require a separate
     deterministic production tie-breaker or capacity limiter.
     """
     if not scores or len(scores) != len(labels):
@@ -67,7 +67,7 @@ def evaluate_alert_budgets(
 
     results = []
     for budget in budgets:
-        k = math.floor(n * budget)
+        k = share_of(n, budget)
         captured = prefix[k]
         results.append(
             BudgetMetrics(

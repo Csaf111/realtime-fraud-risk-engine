@@ -9,11 +9,14 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+from collections.abc import Sequence
 from math import isfinite
 from pathlib import Path
 
 from .holdout_metrics import evaluate_holdout
 from .temporal_holdout import chronological_holdout
+
+DEFAULT_BUDGETS = (0.001, 0.005, 0.01)
 
 
 def evaluate_csv(
@@ -22,7 +25,7 @@ def evaluate_csv(
     train_fraction: float = 0.6,
     validation_fraction: float = 0.2,
     embargo_steps: int = 1,
-    budgets: tuple[float, ...] = (0.001, 0.005, 0.01),
+    budgets: tuple[float, ...] = DEFAULT_BUDGETS,
 ) -> dict:
     steps: list[int] = []
     scores: list[float] = []
@@ -73,24 +76,33 @@ def evaluate_csv(
     return result
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv_path", type=Path)
     parser.add_argument("--train-fraction", type=float, default=0.6)
     parser.add_argument("--validation-fraction", type=float, default=0.2)
     parser.add_argument("--embargo-steps", type=int, default=1)
-    args = parser.parse_args()
-    print(
-        json.dumps(
-            evaluate_csv(
-                args.csv_path,
-                train_fraction=args.train_fraction,
-                validation_fraction=args.validation_fraction,
-                embargo_steps=args.embargo_steps,
-            ),
-            indent=2,
-        )
+    parser.add_argument(
+        "--budget",
+        type=float,
+        action="append",
+        metavar="FRACTION",
+        help="share of each partition to alert on; repeat for several "
+        f"(default: {', '.join(map(str, DEFAULT_BUDGETS))})",
     )
+    args = parser.parse_args(argv)
+    try:
+        report = evaluate_csv(
+            args.csv_path,
+            train_fraction=args.train_fraction,
+            validation_fraction=args.validation_fraction,
+            embargo_steps=args.embargo_steps,
+            budgets=tuple(args.budget) if args.budget else DEFAULT_BUDGETS,
+        )
+    except (ValueError, OSError, csv.Error) as exc:
+        # No partial report on stdout: a redirected file stays empty, not misleading.
+        parser.exit(2, f"holdout evaluation failed: {exc}\n")
+    print(json.dumps(report, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":
