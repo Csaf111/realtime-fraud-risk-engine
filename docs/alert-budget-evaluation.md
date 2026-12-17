@@ -20,7 +20,10 @@ for row in rows:
 ```
 
 The implementation sorts scores descending, breaking ties by original row
-position. At budget `b`, it selects exactly `floor(n*b)` transactions. It
+position. At budget `b`, it selects exactly `floor(n*b)` transactions, using the decimal
+`b` as written (29% of 100 is 29, where float arithmetic gives 28). The
+[partition-aware holdout](holdout-alert-metrics.md) rounds up instead, so a small partition
+still gets one alert. It
 returns actual alert volume, precision, recall, captured fraud, fraud prevalence
 denominator and the lowest selected score. Precision is `None` (JSON `null`) when the
 budget allows no alerts, and recall is `None` when the holdout has no fraud: both are

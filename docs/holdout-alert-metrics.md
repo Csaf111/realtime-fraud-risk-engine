@@ -29,7 +29,10 @@ print(report["test"])
 - Report fraud prevalence and capacity-specific precision/recall separately for
   each partition; never combine test with training or embargoed rows.
 - Capacity is `ceil(partition_rows * budget)`; small partitions therefore
-  receive at least one alert. Stable ties use original record order.
+  receive at least one alert. That can exceed the budget (1 alert in 4 rows at a 1% budget
+  is 25%), so `actual_fraction` reports the share really alerted on.
+- Budgets are applied to the decimal as written: 7% of 100 rows is 7 alerts, where float
+  arithmetic (`100 * 0.07 = 7.000000000000001`) would round up to 8. Stable ties use original record order.
 - A partition without fraud has undefined recall and average precision: both are
   `None` (JSON `null`), never zero.
 - Each partition also reports tie-aware [average precision](average-precision.md).

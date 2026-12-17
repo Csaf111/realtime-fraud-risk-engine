@@ -7,10 +7,10 @@ This module does not train a model or claim that scores are leakage-free.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from math import ceil, isfinite
+from math import isfinite
 
 from .average_precision import average_precision
-from .evaluation import ratio
+from .evaluation import ratio, share_of
 from .temporal_holdout import HoldoutSplit
 
 
@@ -24,8 +24,10 @@ def evaluate_partition(
     """Compute exact-capacity top-k metrics for one fixed partition.
 
     Stable tie breaking uses original transaction index. A budget is a
-    fraction of the evaluated partition, never of the full dataset. Recall is ``None``
-    for a partition without fraud, like its average precision.
+    fraction of the evaluated partition, never of the full dataset. Capacity rounds up, so
+    a small partition can alert on more than its budget: ``actual_fraction`` is the share
+    really alerted on. Recall is ``None`` for a partition without fraud, like its average
+    precision.
     """
     if not indices:
         raise ValueError("partition must not be empty")
@@ -51,10 +53,11 @@ def evaluate_partition(
     fraud = sum(labels[i] for i in indices)
     results = {}
     for budget in budgets:
-        capacity = ceil(len(indices) * budget)
+        capacity = share_of(len(indices), budget, round_up=True)
         caught = sum(labels[i] for i in ranked[:capacity])
         results[str(budget)] = {
             "alerts": capacity,
+            "actual_fraction": capacity / len(indices),
             "true_positives": caught,
             "precision": caught / capacity,
             "recall": ratio(caught, fraud),
