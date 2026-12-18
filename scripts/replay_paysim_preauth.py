@@ -32,7 +32,7 @@ from fraud_engine.baseline import (
     compare_with_baseline,
     ranking_quality,
 )
-from fraud_engine.evaluation import outcome_report
+from fraud_engine.evaluation import outcome_report, value_report
 
 MANIFEST_SCHEMA_VERSION = 1
 REQUIRED = {"step", "type", "amount", "nameOrig", "oldbalanceOrg", "nameDest", "isFraud"}
@@ -540,11 +540,18 @@ def run(
     labels = [label for label, _ in labels_and_flags]
     report = evaluate(labels_and_flags)
     report["average_precision"] = ranking_quality(scores, labels)
+    report["value"] = value_report(
+        (label, flagged, amount)
+        for (label, flagged), amount in zip(labels_and_flags, amounts, strict=True)
+    )
     report["decisions"] = dict(sorted(counts.items()))
     report["by_transaction_type"] = evaluate_by_type(labels_by_type)
     for txn_type, rows in rows_by_type.items():
         report["by_transaction_type"][txn_type]["average_precision"] = ranking_quality(
             [scores[i] for i in rows], [labels[i] for i in rows]
+        )
+        report["by_transaction_type"][txn_type]["value"] = value_report(
+            (*labels_and_flags[i], amounts[i]) for i in rows
         )
     report["baseline_comparison"] = compare_with_baseline(
         labels=labels,

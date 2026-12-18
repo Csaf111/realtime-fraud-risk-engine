@@ -36,6 +36,19 @@ def _expected_cells(report: dict[str, Any], average_precision: float) -> list[st
     ]
 
 
+def _money(value: float) -> str:
+    return f"{int(value):,}" if value == int(value) else f"{value:,.2f}"
+
+
+def _value_cells(value: dict[str, Any]) -> list[str]:
+    return [
+        f"{value['value_recall']:.2%} ({_money(value['fraud_value_flagged'])} / "
+        f"{_money(value['fraud_value'])})",
+        f"{value['legitimate_value_flag_rate']:.2%} ({_money(value['legitimate_value_flagged'])} / "
+        f"{_money(value['legitimate_value'])})",
+    ]
+
+
 def test_readme_replay_results_match_the_golden_report():
     """The golden itself is checked against a live replay in ``test_replay_fixture.py``."""
     golden = json.loads(
@@ -55,3 +68,4 @@ def test_readme_replay_results_match_the_golden_report():
         row = next(line for line in README.splitlines() if line.startswith(prefix))
         cells = [cell.strip() for cell in row.strip("|").split("|")]
         assert cells[1:7] == _expected_cells(report, ap)
+        assert cells[7:9] == _value_cells(report["value"])

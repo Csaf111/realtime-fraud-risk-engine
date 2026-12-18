@@ -72,16 +72,19 @@ More detail: [architecture](docs/architecture.md) ·
 
 ### Results summary
 
-| Policy, data | Transactions | Fraud prevalence | Review rate | Precision | Recall | Average precision | Calibration |
-|---|---|---|---|---|---|---|---|
-| v2 rules, fixture replay (A) | 26 | 23.08% (6/26) | 15.38% (4/26) | 0.750 (3/4) | 0.500 (3/6) | 0.602 | n/a (not a probability) |
-| Baseline: amount ≥ 200,000, same fixture (A) | 26 | 23.08% (6/26) | 11.54% (3/26) | 0.667 (2/3) | 0.333 (2/6) | 0.443 | n/a (not a probability) |
-| v1 rules only, synthetic test window (B) | 1600 | 1.125% (18/1600) | 3.1875% (51/1600) | 0.353 (18/51) | 1.000 (18/18) | 0.447 | n/a (not a probability) |
-| v1 logistic model, synthetic test window (B) | 1600 | 1.125% (18/1600) | 1.125% (18/1600) | 1.000 (18/18) | 1.000 (18/18) | 1.000 | ECE 0.0004 |
+| Policy, data | Transactions | Fraud prevalence | Review rate | Precision | Recall | Average precision | Fraud value flagged | Legitimate value flagged | Calibration |
+|---|---|---|---|---|---|---|---|---|---|
+| v2 rules, fixture replay (A) | 26 | 23.08% (6/26) | 15.38% (4/26) | 0.750 (3/4) | 0.500 (3/6) | 0.602 | 99.63% (416,025 / 417,580) | 1.14% (3,000 / 263,523.59) | n/a (not a probability) |
+| Baseline: amount ≥ 200,000, same fixture (A) | 26 | 23.08% (6/26) | 11.54% (3/26) | 0.667 (2/3) | 0.333 (2/6) | 0.443 | 99.38% (415,000 / 417,580) | 94.87% (250,000 / 263,523.59) | n/a (not a probability) |
+| v1 rules only, synthetic test window (B) | 1600 | 1.125% (18/1600) | 3.1875% (51/1600) | 0.353 (18/51) | 1.000 (18/18) | 0.447 | n/a (not reported) | n/a (not reported) | n/a (not a probability) |
+| v1 logistic model, synthetic test window (B) | 1600 | 1.125% (18/1600) | 1.125% (18/1600) | 1.000 (18/18) | 1.000 (18/18) | 1.000 | n/a (not reported) | n/a (not reported) | ECE 0.0004 |
 
 Reproduce: **(A)** `make replay-fixture`, which sends 26 hand-built rows through the real
 `/v2/score` app (REVIEW and BLOCK count as flagged) and compares it with
-[one fixed amount rule](docs/paysim-preauth-replay.md#baseline-comparison). **(B)** `make train-synthetic`, which trains
+[one fixed amount rule](docs/paysim-preauth-replay.md#baseline-comparison). The value columns weight each
+payment by its amount ([value-weighted outcomes](docs/paysim-preauth-replay.md#value-weighted-outcomes)):
+v2 catches half the frauds by count but 99.6% of the fraud value, and the baseline's single
+false alarm is a 250,000 payment, so it holds up 94.9% of legitimate value. **(B)** `make train-synthetic`, which trains
 on generated data and tests on a later window after a 24-step embargo (flagged = score ≥ 0.5).
 
 **Limitations.** All data here is synthetic, so none of this is evidence of production
@@ -900,6 +903,7 @@ are in [docs/cicd.md](docs/cicd.md).
   - [x] Reproducible replay run manifest: dataset SHA-256 / size / step range, replay parameters, served rulebook digest, model versions and git revision in the PaySim replay report, no timestamps or secrets ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 1)
   - [x] Fixture-backed integration through the real app: committed synthetic fixture, `--in-process` replay against a fresh `/v2` app with isolated state (`make replay-fixture`), golden report checked byte-for-byte in CI, redelivery and `409` conflict through the served path ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 2)
   - [x] Explicit transport-failure semantics for the replay: bounded retries with backoff on `429`/`502`/`503`/`504`, connection errors and timeouts, resending the identical payload so idempotency absorbs a lost-after-commit response; other errors and exhausted retries fail closed with no report (`--max-attempts`, `--retry-backoff`, `--timeout`, `manifest.replay.retry`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 3)
+  - [x] Value-weighted outcomes in the replay report: fraud value flagged / missed (`value_recall`) and legitimate value held up (`legitimate_value_flag_rate`, the customer-friction cost) with payment counts, overall, per transaction type and for the baseline; exact decimal sums (`value_report`, `value`)
   - [x] Decision-time baseline comparison in the replay report: one fixed amount rule on the same payments, counts of fraud and legitimate payments flagged by both / either / neither policy, and tie-aware average precision overall and per transaction type (`--baseline-amount`, `baseline_comparison`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), baseline slice)
 - [x] Overflow-safe numerics: features saturate at `±float max` so schema-valid near-max amounts/balances (or a velocity window summing past it) can't make an account or destination return `500`; artifacts that can overflow the log-odds are rejected at load, runtime overflow fails closed
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
