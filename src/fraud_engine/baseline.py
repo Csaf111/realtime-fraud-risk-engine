@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .average_precision import average_precision
-from .evaluation import outcome_report
+from .evaluation import outcome_report, value_report
 
 #: Same value as the default ``FRE_HIGH_AMOUNT_THRESHOLD`` (rule P002) and the simulator's
 #: own legacy rule, so it was not chosen by looking at any evaluation result.
@@ -100,6 +100,10 @@ def compare_with_baseline(
             **baseline.describe(),
             **outcome_report(
                 (label, int(flag)) for label, flag in zip(labels, baseline_flags, strict=True)
+            ),
+            "value": value_report(
+                (label, int(flag), amount)
+                for label, flag, amount in zip(labels, baseline_flags, amounts, strict=True)
             ),
         },
         "average_precision": {

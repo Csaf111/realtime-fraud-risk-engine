@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
+from decimal import Decimal
 from fractions import Fraction
 from typing import Any
 
@@ -48,6 +49,63 @@ def share_of(count: int, fraction: float | Fraction, *, round_up: bool = False) 
     """
     exact = fraction if isinstance(fraction, Fraction) else exact_fraction(fraction)
     return math.ceil(count * exact) if round_up else math.floor(count * exact)
+
+
+def _money(value: float) -> Decimal:
+    """An amount as the decimal it was written as, so sums carry no float drift."""
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("amounts must be finite and non-negative")
+    return Decimal(repr(float(value)))
+
+
+def _value_ratio(numerator: Decimal, denominator: Decimal) -> float | None:
+    return float(numerator / denominator) if denominator else None
+
+
+def value_report(outcomes: Iterable[tuple[int, int, float]]) -> dict[str, Any]:
+    """Money at stake for ``(is_fraud, is_flagged, amount)`` triples.
+
+    A policy that catches many small frauds and misses one large one can show good recall
+    while letting most of the stolen value through, and the reverse. This reports the
+    value side: how much fraud value was flagged (``value_recall``) and how much
+    legitimate value was held up for review or blocked (``legitimate_value_flag_rate``,
+    the customer-friction cost), each with the totals and payment counts behind it.
+
+    Sums are exact decimal arithmetic on the amounts as written, so the result does not
+    depend on row order. ``value_recall`` is ``None`` when there is no fraud value
+    (including no fraud at all) and ``legitimate_value_flag_rate`` when there is no
+    legitimate value; neither is ever reported as ``0.0`` for an empty denominator.
+    Amounts are in the dataset's own currency units.
+    """
+    fraud = fraud_flagged = legit = legit_flagged = Decimal(0)
+    fraud_n = fraud_flagged_n = legit_n = legit_flagged_n = 0
+    for label, flagged, amount in outcomes:
+        money = _money(amount)
+        if label:
+            fraud += money
+            fraud_n += 1
+            if flagged:
+                fraud_flagged += money
+                fraud_flagged_n += 1
+        else:
+            legit += money
+            legit_n += 1
+            if flagged:
+                legit_flagged += money
+                legit_flagged_n += 1
+    return {
+        "fraud_count": fraud_n,
+        "fraud_flagged_count": fraud_flagged_n,
+        "fraud_value": float(fraud),
+        "fraud_value_flagged": float(fraud_flagged),
+        "fraud_value_missed": float(fraud - fraud_flagged),
+        "value_recall": _value_ratio(fraud_flagged, fraud),
+        "legitimate_count": legit_n,
+        "legitimate_flagged_count": legit_flagged_n,
+        "legitimate_value": float(legit),
+        "legitimate_value_flagged": float(legit_flagged),
+        "legitimate_value_flag_rate": _value_ratio(legit_flagged, legit),
+    }
 
 
 def outcome_report(outcomes: Iterable[tuple[int, int]]) -> dict[str, Any]:
