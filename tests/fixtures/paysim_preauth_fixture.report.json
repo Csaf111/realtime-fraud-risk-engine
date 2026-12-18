@@ -13,6 +13,19 @@
   },
   "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
   "average_precision": 0.6024496336996337,
+  "value": {
+    "fraud_count": 6,
+    "fraud_flagged_count": 3,
+    "fraud_value": 417580.0,
+    "fraud_value_flagged": 416025.0,
+    "fraud_value_missed": 1555.0,
+    "value_recall": 0.996276162651468,
+    "legitimate_count": 20,
+    "legitimate_flagged_count": 1,
+    "legitimate_value": 263523.59,
+    "legitimate_value_flagged": 3000.0,
+    "legitimate_value_flag_rate": 0.011384180065245771
+  },
   "decisions": {
     "APPROVE": 22,
     "BLOCK": 1,
@@ -33,7 +46,20 @@
         "true_negative": 2
       },
       "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
-      "average_precision": null
+      "average_precision": null,
+      "value": {
+        "fraud_count": 0,
+        "fraud_flagged_count": 0,
+        "fraud_value": 0.0,
+        "fraud_value_flagged": 0.0,
+        "fraud_value_missed": 0.0,
+        "value_recall": null,
+        "legitimate_count": 2,
+        "legitimate_flagged_count": 0,
+        "legitimate_value": 1700.0,
+        "legitimate_value_flagged": 0.0,
+        "legitimate_value_flag_rate": 0.0
+      }
     },
     "CASH_OUT": {
       "transactions": 6,
@@ -49,7 +75,20 @@
         "true_negative": 4
       },
       "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
-      "average_precision": 0.8333333333333333
+      "average_precision": 0.8333333333333333,
+      "value": {
+        "fraud_count": 2,
+        "fraud_flagged_count": 1,
+        "fraud_value": 205500.0,
+        "fraud_value_flagged": 205000.0,
+        "fraud_value_missed": 500.0,
+        "value_recall": 0.9975669099756691,
+        "legitimate_count": 4,
+        "legitimate_flagged_count": 0,
+        "legitimate_value": 3900.0,
+        "legitimate_value_flagged": 0.0,
+        "legitimate_value_flag_rate": 0.0
+      }
     },
     "DEBIT": {
       "transactions": 2,
@@ -65,7 +104,20 @@
         "true_negative": 2
       },
       "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
-      "average_precision": null
+      "average_precision": null,
+      "value": {
+        "fraud_count": 0,
+        "fraud_flagged_count": 0,
+        "fraud_value": 0.0,
+        "fraud_value_flagged": 0.0,
+        "fraud_value_missed": 0.0,
+        "value_recall": null,
+        "legitimate_count": 2,
+        "legitimate_flagged_count": 0,
+        "legitimate_value": 125.0,
+        "legitimate_value_flagged": 0.0,
+        "legitimate_value_flag_rate": 0.0
+      }
     },
     "PAYMENT": {
       "transactions": 6,
@@ -81,7 +133,20 @@
         "true_negative": 5
       },
       "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
-      "average_precision": 0.16666666666666666
+      "average_precision": 0.16666666666666666,
+      "value": {
+        "fraud_count": 1,
+        "fraud_flagged_count": 0,
+        "fraud_value": 55.0,
+        "fraud_value_flagged": 0.0,
+        "fraud_value_missed": 55.0,
+        "value_recall": 0.0,
+        "legitimate_count": 5,
+        "legitimate_flagged_count": 0,
+        "legitimate_value": 398.59,
+        "legitimate_value_flagged": 0.0,
+        "legitimate_value_flag_rate": 0.0
+      }
     },
     "TRANSFER": {
       "transactions": 10,
@@ -97,7 +162,20 @@
         "true_negative": 6
       },
       "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
-      "average_precision": 0.6555555555555556
+      "average_precision": 0.6555555555555556,
+      "value": {
+        "fraud_count": 3,
+        "fraud_flagged_count": 2,
+        "fraud_value": 212025.0,
+        "fraud_value_flagged": 211025.0,
+        "fraud_value_missed": 1000.0,
+        "value_recall": 0.995283575050112,
+        "legitimate_count": 7,
+        "legitimate_flagged_count": 1,
+        "legitimate_value": 257400.0,
+        "legitimate_value_flagged": 3000.0,
+        "legitimate_value_flag_rate": 0.011655011655011656
+      }
     }
   },
   "baseline_comparison": {
@@ -120,6 +198,19 @@
         "false_positive": 1,
         "false_negative": 4,
         "true_negative": 19
+      },
+      "value": {
+        "fraud_count": 6,
+        "fraud_flagged_count": 2,
+        "fraud_value": 417580.0,
+        "fraud_value_flagged": 415000.0,
+        "fraud_value_missed": 2580.0,
+        "value_recall": 0.9938215431773553,
+        "legitimate_count": 20,
+        "legitimate_flagged_count": 1,
+        "legitimate_value": 263523.59,
+        "legitimate_value_flagged": 250000.0,
+        "legitimate_value_flag_rate": 0.9486816721038143
       }
     },
     "average_precision": {

@@ -130,7 +130,8 @@ byte-identical to the golden; outages longer than the policy and `409` conflicts
 - `artifacts/preauth-replay-report.json`: overall decision counts, fraud prevalence, review rate,
   precision, recall and confusion matrix, plus the same metrics grouped independently by
   transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`), average precision
-  overall and per type, the baseline comparison and the run manifest described below.
+  overall and per type, value-weighted outcomes overall and per type, the baseline comparison
+  and the run manifest described below.
 
 ## Baseline comparison
 
@@ -169,6 +170,44 @@ full PaySim run, and even that measures simulated fraud only.
 The two policies flag different numbers of payments, so never read recall without the
 flagged count. Average precision is `null` for any group without fraud, and v2 scores take
 few distinct values, so large tied groups are normal.
+
+## Value-weighted outcomes
+
+Counting payments treats a 55 fraud and a 210,000 fraud as equal. A fraud team also needs
+the money: how much stolen value a policy stops, and how much legitimate value it holds up
+for review or blocks (the customer-friction cost). The report's `value` object
+(`fraud_engine.evaluation.value_report`) gives both, overall, for each transaction type and,
+under `baseline_comparison.baseline.value`, for the amount baseline on the same payments.
+
+| Field | Meaning |
+|---|---|
+| `fraud_count`, `fraud_flagged_count` | Fraud payments, and how many of them were flagged |
+| `fraud_value`, `fraud_value_flagged`, `fraud_value_missed` | Their summed `amount`, split by whether the payment was flagged |
+| `value_recall` | `fraud_value_flagged / fraud_value`; `null` when there is no fraud value |
+| `legitimate_count`, `legitimate_flagged_count` | Legitimate payments, and how many were flagged |
+| `legitimate_value`, `legitimate_value_flagged` | Their summed `amount`, and the part held up |
+| `legitimate_value_flag_rate` | `legitimate_value_flagged / legitimate_value`; `null` when there is no legitimate value |
+
+Sums use exact decimal arithmetic on the amounts as written (`0.1 + 0.2` is `0.3`, not
+`0.30000000000000004`), so the figures do not depend on row order. Amounts are in PaySim's
+own currency units. Like every other metric here, the labels are read only after scoring
+and the amounts are the ones already sent to `/v2/score`, so nothing crosses the
+decision-time boundary. Flagged value is value at stake, not money recovered: a `REVIEW`
+can still be approved by an analyst, and PaySim says nothing about chargebacks or recovery.
+
+On the committed fixture:
+
+| | v2 rules | Amount ≥ 200,000 |
+|---|---|---|
+| Fraud value flagged | 99.63% (416,025 / 417,580) | 99.38% (415,000 / 417,580) |
+| Fraud value missed | 1,555 | 2,580 |
+| Legitimate value flagged | 1.14% (3,000 / 263,523.59) | 94.87% (250,000 / 263,523.59) |
+
+Both policies stop almost all fraud value because the two largest frauds exceed 200,000; v2
+catches half the frauds by count (3/6) yet 99.6% of the value. The baseline's one false
+alarm is the largest legitimate payment, so by value it holds up almost everything
+legitimate, which payment counts (1/20 for each policy) hide. As with the counts, this is
+what the hand-built fixture was shaped to show, not a performance claim.
 
 ## Run manifest
 
