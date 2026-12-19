@@ -801,7 +801,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_EXPLAIN_MODE` | `all` | `all`: model explanations on every response. `flagged`: only on `REVIEW` / `BLOCK` (scores and decisions unchanged; much cheaper with a GBT model) |
 | `FRE_SCORE_EXECUTION` | `auto` | Where `POST /v1/score` and `POST /v2/score` run: `inline` on the event loop (no worker-thread hop; in-memory backends only, refused at startup with Redis), `threadpool` in Starlette's worker pool, `auto` = `inline` when the velocity and idempotency stores are both in memory, else `threadpool`; `async` (opt-in) awaits the Redis velocity round trip on the loop with a `redis.asyncio` client (same keys and Lua script as the blocking client) and needs `FRE_VELOCITY_BACKEND=redis`, refused at startup otherwise; with `FRE_IDEMPOTENCY_BACKEND=redis` the idempotency claim/completion is awaited through a `redis.asyncio` client too (same entries as the blocking client). Reported on `/ready` |
 | `FRE_VELOCITY_WINDOW_STEPS` | `24` | Velocity look-back (PaySim steps = hours) |
-| `FRE_HIGH_AMOUNT_THRESHOLD` | `200000` | R003 threshold |
+| `FRE_HIGH_AMOUNT_THRESHOLD` | `200000` | Amount at/above which the high-amount rules fire (v1 `R003`, v2 `P002`); finite and ≥ 0, checked at startup |
 | `FRE_MAX_BATCH_SIZE` | `1000` | Batch endpoint limit |
 | `FRE_MAX_BODY_BYTES` | `2097152` | Max request body (bytes), enforced before JSON parsing: oversized `Content-Length` or streamed bodies get `413`, malformed `Content-Length` gets `400`. Must fit a full batch (~300 B per transaction) |
 | `FRE_ENVIRONMENT` | `local` | Reported by `/ready` |
@@ -827,6 +827,11 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_API_KEYS` | unset | Comma-separated API keys required on `/v1/*` and `/v2/*` (Bearer or `x-api-key`; 16-256 chars). Unset leaves scoring open |
 | `FRE_LABEL_API_KEYS` | unset | Separate keys for `POST /v1/labels`; unset falls back to `FRE_API_KEYS` |
 | `PORT` | `8000` | Container listen port |
+
+Settings are validated once, at startup. A value that does not parse fails with the variable
+named (`FRE_MAX_BATCH_SIZE='1.5' is not an integer`), and an out-of-range value (e.g.
+`FRE_REVIEW_THRESHOLD` above `FRE_BLOCK_THRESHOLD`) refuses to start; the stream CLI reports
+either as a usage error (exit status 2). Blank values mean the default.
 
 ## Project layout
 
@@ -891,6 +896,7 @@ are in [docs/cicd.md](docs/cicd.md).
   - [x] Capture: served features joined to delayed labels in a JSONL log (`FRE_FEEDBACK_LOG_PATH`, `read_feedback` / `feedback_dataset`)
   - [x] Retrain from the feedback log (`train --feedback`) and deploy the result as a shadow model (`FRE_SHADOW_MODEL_PATH`)
   - [x] Promotion gate: candidate vs live on the unseen, labelled tail of the feedback log (`python -m fraud_engine.promote`, exit code = verdict)
+- [x] Fail-fast configuration: unparseable `FRE_*` values name the variable (`ConfigError`), `FRE_HIGH_AMOUNT_THRESHOLD` is range-checked at startup instead of failing every `/v2/score` request, and the stream CLI exits 2 with a usage error instead of a traceback
 - [x] Request body size limit enforced before JSON parsing (`FRE_MAX_BODY_BYTES`, `413` / `400`)
 - [x] Bounded in-memory velocity state: idle account keys evicted once outside the window, snapshot-exact (`fre_velocity_keys`, `fre_velocity_evicted_keys_total`)
 - [x] Idempotent scoring per `transaction_id`: retries replay the original result without re-recording velocity; reused id + different payload → `409` (`FRE_IDEMPOTENCY_CAPACITY`, `fre_idempotent_replays_total`)
