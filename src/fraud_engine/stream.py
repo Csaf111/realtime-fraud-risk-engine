@@ -836,7 +836,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.dead_letter_topic and args.dead_letter:
         p.error("--dead-letter and --dead-letter-topic are mutually exclusive")
 
-    settings = Settings.from_env()
+    try:
+        settings = Settings.from_env()
+    except ValueError as exc:  # ConfigError or a range check: a usage error, not a crash
+        p.error(f"invalid configuration: {exc}")
     engine = RiskEngine(settings)
     producer = (
         make_kafka_producer(args.kafka_bootstrap)

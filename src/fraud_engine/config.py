@@ -1,4 +1,9 @@
-"""Runtime configuration, read from environment variables (prefix ``FRE_``)."""
+"""Runtime configuration, read from environment variables (prefix ``FRE_``).
+
+Configuration fails fast and says where: a value that does not parse raises
+:class:`ConfigError` naming the variable (``FRE_MAX_BATCH_SIZE='1.5' is not an integer``),
+and every range check runs once in :class:`Settings` at startup, never per request.
+"""
 
 from __future__ import annotations
 
@@ -11,14 +16,42 @@ from .auth import parse_keys, validate_keys
 from .limits import DEFAULT_MAX_BODY_BYTES, MIN_MAX_BODY_BYTES
 
 
+class ConfigError(ValueError):
+    """An ``FRE_*`` environment variable holds a value that cannot be parsed.
+
+    A subclass of :class:`ValueError`, so callers that already treat invalid settings as a
+    ``ValueError`` keep working; the message names the variable so an operator can fix the
+    deployment without reading a traceback.
+    """
+
+
+_MAX_ECHO = 64  # longest raw value repeated in an error message
+
+
+def _echo(raw: str) -> str:
+    """The offending raw value for an error message, truncated so a pasted blob can't
+    flood the log."""
+    return repr(raw if len(raw) <= _MAX_ECHO else raw[:_MAX_ECHO] + "...")
+
+
 def _float(name: str, default: float) -> float:
     raw = os.getenv(name)
-    return float(raw) if raw not in (None, "") else default
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        raise ConfigError(f"{name}={_echo(raw)} is not a number") from None
 
 
 def _int(name: str, default: int) -> int:
     raw = os.getenv(name)
-    return int(raw) if raw not in (None, "") else default
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise ConfigError(f"{name}={_echo(raw)} is not an integer") from None
 
 
 VELOCITY_BACKENDS = frozenset({"memory", "redis"})
@@ -43,7 +76,9 @@ class Settings:
             ``1`` means the model can never pull a score below the rules-only score.
         velocity_window_steps: look-back window for velocity features, in PaySim
             steps (1 step = 1 simulated hour).
-        high_amount_threshold: amount above which rule R003 fires.
+        high_amount_threshold: amount at/above which the high-amount rules fire (v1 R003,
+            v2 P002). Must be finite and >= 0: ``nan`` would silently disable R003 and make
+            every ``/v2/score`` request fail, so it is refused at startup instead.
         max_batch_size: maximum transactions accepted by the batch endpoint.
         max_body_bytes: maximum HTTP request body size in bytes, enforced before any JSON
             is parsed (``413`` above it). Must fit a full batch of ``max_batch_size``
@@ -152,6 +187,8 @@ class Settings:
             raise ValueError("model_weight must be between 0 and 1")
         if not 0.0 <= self.rules_floor <= 1.0:  # also rejects NaN
             raise ValueError("rules_floor must be between 0 and 1")
+        if not (math.isfinite(self.high_amount_threshold) and self.high_amount_threshold >= 0):
+            raise ValueError("high_amount_threshold must be finite and >= 0")
         if self.velocity_window_steps < 1:
             raise ValueError("velocity_window_steps must be >= 1")
         if self.max_batch_size < 1:
