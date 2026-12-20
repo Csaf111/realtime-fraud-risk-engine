@@ -19,6 +19,7 @@ flowchart LR
 
     subgraph offline["Offline, leakage-safe"]
         data[("PaySim CSV or<br/>synthetic data")]
+        audit["Data-quality gate<br/>schema · rows · SHA-256 pin"]
         train["Train + evaluate<br/>time split with embargo"]
         artifact[("Model + drift references<br/>optional SHA-256 pin")]
         replay["v2 replay vs amount baseline<br/>report + run manifest"]
@@ -43,8 +44,8 @@ flowchart LR
     v1 --> decision
     v2 --> decision
 
-    data --> train --> artifact -. "FRE_MODEL_PATH" .-> v1
-    data --> replay -- "chronological<br/>POST /v2/score" --> api
+    data --> audit --> train --> artifact -. "FRE_MODEL_PATH" .-> v1
+    audit --> replay -- "chronological<br/>POST /v2/score" --> api
     api --> metrics --> prom
     stream --> metrics
     api -. "labels joined to<br/>served decisions" .-> feedback
@@ -136,7 +137,9 @@ the rulebook, request example, authentication, limitations and release gates.
 
 ```mermaid
 flowchart TD
-    csv[("PaySim CSV<br/>data/raw/paysim.csv")] --> load["load_paysim<br/>+ validate_schema"]
+    csv[("PaySim CSV<br/>data/raw/paysim.csv")] --> gate{"paysim_audit<br/>rows + SHA-256 / size pin"}
+    gate -- "mismatch or bad row" --> gfail["exit 2, no report ✗"]
+    gate -- ok --> load["load_paysim<br/>+ validate_schema"]
     load --> drop["Drop isFlaggedFraud"]
     drop --> sort["Sort by step (stable)"]
     sort --> replay["Stream replay<br/>VelocityStore + compute_features<br/>(same code as API)"]
@@ -153,7 +156,10 @@ flowchart TD
     art -. "FRE_MODEL_PATH<br/>+ FRE_MODEL_SHA256 pin" .-> serve["API / container"]
 ```
 
-The serving side verifies the artifact's SHA-256 against `FRE_MODEL_SHA256` (and
+Both ends are pinned. On the way in, the [data-quality gate](paysim-data-quality-gate.md)
+hashes the exact bytes it validates and, given `--expect-sha256` / `--expect-size`, refuses a
+copy that is not the recorded one (`make audit-paysim PAYSIM_SHA256=…`); the replay manifest
+records the same digest. The serving side verifies the artifact's SHA-256 against `FRE_MODEL_SHA256` (and
 `FRE_SHADOW_MODEL_SHA256`) on the bytes it parses, and refuses to start on a mismatch.
 `/ready` exposes the loaded digests so a rollout can be checked replica by replica.
 
