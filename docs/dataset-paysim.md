@@ -24,6 +24,13 @@ mv data/raw/PS_20174392719_1491204439457_log.csv data/raw/paysim.csv
 
 Or download it in the browser and put the CSV at `data/raw/paysim.csv`. `data/raw/` is git-ignored.
 
+Then run the [data-quality gate](paysim-data-quality-gate.md) (`make audit-paysim`). It
+validates the schema and every row and prints the file's SHA-256 and size. Record them with
+any results you publish, and pin later runs to them (`make audit-paysim PAYSIM_SHA256=<hex>
+PAYSIM_SIZE=<bytes>`), so a different Kaggle revision or a truncated download fails before
+it is trained or replayed on. No digest is committed here: no run of this repo has seen the
+file yet.
+
 ## Schema
 
 | Column | Type | Meaning | Used by the engine? |

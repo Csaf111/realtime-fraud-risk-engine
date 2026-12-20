@@ -31,6 +31,7 @@ flowchart LR
 
     subgraph offline["Offline, leakage-safe"]
         data[("PaySim CSV or<br/>synthetic data")]
+        audit["Data-quality gate<br/>schema · rows · SHA-256 pin"]
         train["Train + evaluate<br/>time split with embargo"]
         artifact[("Model + drift references<br/>optional SHA-256 pin")]
         replay["v2 replay vs amount baseline<br/>report + run manifest"]
@@ -55,8 +56,8 @@ flowchart LR
     v1 --> decision
     v2 --> decision
 
-    data --> train --> artifact -. "FRE_MODEL_PATH" .-> v1
-    data --> replay -- "chronological<br/>POST /v2/score" --> api
+    data --> audit --> train --> artifact -. "FRE_MODEL_PATH" .-> v1
+    audit --> replay -- "chronological<br/>POST /v2/score" --> api
     api --> metrics --> prom
     stream --> metrics
     api -. "labels joined to<br/>served decisions" .-> feedback
@@ -568,13 +569,20 @@ you need a strict order.
    kaggle datasets download -d ealaxi/paysim1 -p data/raw --unzip
    mv data/raw/PS_*.csv data/raw/paysim.csv
    ```
-2. Train:
+2. Audit it and pin it ([data-quality gate](docs/paysim-data-quality-gate.md)). The first run
+   prints `dataset.sha256` / `dataset.size_bytes`; record them, and later runs (yours or a
+   reviewer's) fail with exit status 2 if their copy is a different file:
+   ```bash
+   make audit-paysim                                    # schema + row checks, prints the digest
+   make audit-paysim PAYSIM_SHA256=<hex> PAYSIM_SIZE=<bytes>   # also verify the pin
+   ```
+3. Train:
    ```bash
    make train
    # or a quicker run on the first 500k rows:
    python -m fraud_engine.train --data data/raw/paysim.csv --nrows 500000
    ```
-3. Serve it:
+4. Serve it:
    ```bash
    FRE_MODEL_PATH=models/baseline.json make run
    ```
@@ -911,6 +919,8 @@ either as a usage error (exit status 2). Blank values mean the default.
   - [x] Explicit transport-failure semantics for the replay: bounded retries with backoff on `429`/`502`/`503`/`504`, connection errors and timeouts, resending the identical payload so idempotency absorbs a lost-after-commit response; other errors and exhausted retries fail closed with no report (`--max-attempts`, `--retry-backoff`, `--timeout`, `manifest.replay.retry`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 3)
   - [x] Value-weighted outcomes in the replay report: fraud value flagged / missed (`value_recall`) and legitimate value held up (`legitimate_value_flag_rate`, the customer-friction cost) with payment counts, overall, per transaction type and for the baseline; exact decimal sums (`value_report`, `value`)
   - [x] Decision-time baseline comparison in the replay report: one fixed amount rule on the same payments, counts of fraud and legitimate payments flagged by both / either / neither policy, and tie-aware average precision overall and per transaction type (`--baseline-amount`, `baseline_comparison`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), baseline slice)
+- [ ] Full-dataset PaySim benchmark of the v2 pre-authorisation policy ([#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96); needs the Kaggle download, which CI and the daily runs do not have)
+  - [x] Dataset provenance pin: the data-quality audit hashes the exact bytes it parses in the same pass and records `dataset.sha256` / `size_bytes` (same convention as the replay manifest); `--expect-sha256` / `--expect-size` (`make audit-paysim PAYSIM_SHA256=…`) fail closed with exit 2 on a different download, a truncated file or an edited copy, reported as the wrong file rather than as its first odd row (`DatasetProvenanceError`)
 - [x] Overflow-safe numerics: features saturate at `±float max` so schema-valid near-max amounts/balances (or a velocity window summing past it) can't make an account or destination return `500`; artifacts that can overflow the log-odds are rejected at load, runtime overflow fails closed
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
