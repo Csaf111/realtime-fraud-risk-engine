@@ -1,4 +1,4 @@
-.PHONY: help install lint format typecheck test test-fast cov run audit-paysim train train-synthetic docker-build docker-run smoke replay-fixture clean
+.PHONY: help install lint format typecheck test test-fast cov run audit-contract audit-paysim train train-synthetic docker-build docker-run smoke replay-fixture clean
 
 PY ?= python
 IMAGE ?= realtime-fraud-risk-engine:local
@@ -28,6 +28,9 @@ test-fast:  ## Skip slow end-to-end training tests
 
 run:  ## Run the API with reload
 	uvicorn fraud_engine.api:app --reload --app-dir src
+
+audit-contract:  ## Release gate: nothing behind /v2 may name a post-event field or label
+	$(PY) scripts/audit_preauth_contract.py --contract v2 --strict
 
 PAYSIM_CSV ?= data/raw/paysim.csv
 

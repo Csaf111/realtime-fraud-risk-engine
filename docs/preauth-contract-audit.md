@@ -1,44 +1,51 @@
-# Pre-authorisation feature contract: executable audit
+# Pre-authorisation contract: executable audit
 
-**Status: v1 is not suitable for a live authorisation decision.**
+`scripts/audit_preauth_contract.py` answers one question from the source code: does a scoring
+path name a field that does not exist yet when a payment is authorised?
 
-The PaySim v1 API accepts `newbalanceOrig` and `newbalanceDest`, and its
-rules and model features reference those fields. These are *post-event* balances
-in the dataset, not reliable inputs available at the time a payment is authorised.
-A temporal train/test split does not correct this kind of feature availability leakage.
+| Contract | Verdict | Role |
+|---|---|---|
+| **v2** (`/v2/score`, pre-authorisation) | passes | Release gate: runs in CI, any finding fails the build |
+| **v1** (`/v1/score`, retrospective) | fails, by design | Informational: v1 reads post-transaction balances, so it is **not suitable for a live authorisation decision** |
 
-## Reproduce the finding
+The forbidden fields are `newbalanceOrig`, `newbalanceDest`, `isFraud` and `isFlaggedFraud`;
+v2 also forbids `oldbalanceDest`, which belongs to another institution. A temporal
+train/test split does not correct this kind of leakage.
+
+## Run it
 
 ```bash
-python scripts/audit_preauth_contract.py
-python scripts/audit_preauth_contract.py --strict  # intentionally non-zero on v1
-pytest -q tests/test_preauth_contract_audit.py
+make audit-contract                                             # the v2 gate
+python scripts/audit_preauth_contract.py                        # v1 report
+python scripts/audit_preauth_contract.py --strict               # exits 1 on v1, as expected
+pytest -q --no-cov tests/test_preauth_contract_audit.py
 ```
 
-The default command emits a machine-readable JSON report with filename, line
-and forbidden field. It exits successfully to support exploratory audits; strict
-mode is intended as a **future v2 release gate**, not a current v1 CI gate.
-Do not present the current model's offline metrics as deployable fraud performance.
+| Exit status | Meaning |
+|---|---|
+| 0 | Report written; with `--strict`, no findings |
+| 1 | `--strict` and at least one finding |
+| 2 | The audit could not run (no `/v2` route found, a missing module, an import it cannot follow). Never reported as a pass |
 
-## Migration acceptance criteria
+## What the v2 gate scans
 
-1. Define a new versioned request contract using only payment-initiation facts
-   (amount, transaction type, sender available balance, known recipient metadata)
-   and point-in-time prior activity. Never accept fraud labels or post-event balances.
-2. Replace the rule set and feature vector together; assign a new feature schema
-   identifier and reject legacy model artifacts rather than silently reusing them.
-3. Retrain the baseline from chronological PaySim windows, preserving prior-event
-   velocity semantics and a gap between training and evaluation.
-4. Add online/offline parity tests, label-independence tests, future-event invariance
-   tests and tests that changing any post-event balance cannot affect a v2 decision.
-5. Run the audit with `--strict` against the **v2** scoring modules as a CI gate.
-   The current scanner targets v1 modules and must be reconfigured during migration.
-6. Publish holdout PR-AUC, precision/recall at fixed review capacity, calibration,
-   latency and limitations, with no claims of real-world effectiveness from PaySim alone.
+It starts at every handler registered on a `/v2/*` route in `api.py`, including its request
+schema, and follows names, imports and method calls through the package. All of `preauth.py`
+and `preauth_rules.py` is scanned whether or not a route reaches it. So it finds:
+
+- a rule that reads `txn.newbalanceOrig`, `txn["newbalanceOrig"]`, `txn.get(...)` or `getattr(...)`
+- a forbidden field added to the request model
+- a v1 balance helper borrowed by v2 code, or v2 traffic sent through the v1 engine
+
+Each finding names the file, line, field and call path (`via`), and `scanned` lists every
+definition covered, so a pass can be checked. The tests plant each of these leaks in a copy of
+the package and require the gate to find it.
 
 ## Limitations
 
-This is an AST-based literal-key scan. It catches direct dictionary indexing
-and `.get()` calls but not aliases, dynamic key construction, imported helpers,
-attribute access, SQL feature queries or time-travel errors in state stores.
-It must supplement, not replace, behavioral and integration tests.
+This is a static check on *names*. It does not catch a field name built at run time, a
+forbidden value renamed before it reaches the API (a caller sending a post-debit balance as
+`available_balance`), or time-travel errors inside a state store. Method calls are matched by
+name because receivers are not typed, so it can scan more than actually runs, and a callable
+stored and invoked under another name can escape it. It supplements the behavioural
+tests (schema rejection, prior-only velocity, replay with flipped labels); it does not replace them.
