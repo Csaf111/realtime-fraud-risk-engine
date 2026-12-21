@@ -219,7 +219,7 @@ flowchart LR
     v1 -- "Promote PR" --> stg["staging"]
     stg -- "Promote PR" --> prod["prod"]
 
-    v1 -. push .-> CI["CI<br/>lint · mypy · tests 3.11–3.13<br/>synthetic training · Docker smoke"]
+    v1 -. push .-> CI["CI<br/>lint · mypy · v2 contract gate · tests 3.11–3.13<br/>synthetic training · Docker smoke"]
     stg -. push .-> CDs["CD: CI gate → GHCR :staging → deploy staging"]
     prod -. push .-> CDp["CD: CI gate → GHCR :prod/:latest/:vX → approval → deploy production → release"]
 ```
@@ -234,4 +234,4 @@ flowchart LR
 | Throughput | Single uvicorn worker; `/v1/score` and `/v2/score` run inline on the event loop when all state is in memory (`FRE_SCORE_EXECUTION=auto`), in the worker pool with Redis backends (or awaited on the loop with the `redis.asyncio` velocity and idempotency clients via opt-in `FRE_SCORE_EXECUTION=async`); `/ready` returns `503` while a configured Redis backend is unreachable, so a load balancer drains that replica | Horizontal replicas behind a load balancer with the Redis velocity backend |
 | Ingestion | Synchronous HTTP; `fraud_engine.stream` consumes a Kafka topic and produces results/dead letters back to topics (at-least-once), with consumer-group rebalance hooks, graceful SIGTERM shutdown and textfile metrics | Per-partition watermarks; consumer lag in the metrics file |
 | Feedback | `POST /v1/labels` joins labels to served decisions; optional JSONL feedback log of served features + labels; `train --feedback` retrains a candidate for shadow deployment; `fraud_engine.promote` gates candidate vs live on the unseen labelled tail | Scheduled retrain + gate in CI |
-| Monitoring | Counters, latency and score histograms, per-rule hits, rolling score PSI and per-feature PSI vs training references | Delayed-label precision/recall |
+| Monitoring | Counters, latency and score histograms, per-rule hits, rolling score PSI and per-feature PSI vs training references, delayed-label precision/recall | The same decision and label metrics for v2 traffic, which v1's exclude by design |

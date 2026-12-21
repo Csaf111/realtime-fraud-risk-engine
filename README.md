@@ -729,6 +729,7 @@ training pipeline, scoring, CI/CD and scaling notes are in
 make test        # everything + coverage (gate: 85%)
 make test-fast   # skip the slow end-to-end training tests
 make lint typecheck
+make audit-contract   # nothing behind /v2 may name a post-event field or label
 ```
 
 | File | Covers |
@@ -756,6 +757,7 @@ make lint typecheck
 | `test_train.py` | End-to-end training (logistic and `--model gbt`) on synthetic data, CLI, export parity gate |
 | `test_api.py` | v1 endpoints, validation, label rejection, batch limits, metrics |
 | `test_preauth_rules.py` | v2 contract rejection, rule scoring, API-key scope, idempotency and v1/v2 state isolation |
+| `test_preauth_contract_audit.py` | v2 release gate: no code reachable from `/v2/*` names a post-event field or label; leaks planted in a copy of the package (attribute read, widened schema, borrowed v1 helper, v1 engine) are each found; the audit errors rather than passing when it cannot find the routes |
 | `test_metrics.py` | Rule-hit counters, cumulative score histogram, no identifiers in labels |
 | `test_thresholds.py` | Alert-budget threshold selection: ties, saturation, ordering, test-window evaluation |
 | `test_exact_shares.py` | Review capacities and chronological split sizes match the decimal as written where float arithmetic is off by one |
@@ -788,7 +790,7 @@ feature/*  ──PR──▶  v1  ──promote──▶  staging  ──promote
                                        → deploy staging       → approval → deploy production → release
 ```
 
-- **CI** (`ci.yml`): ruff, mypy, pytest on 3.11–3.13 with coverage gate, dependency audit,
+- **CI** (`ci.yml`): ruff, mypy, v2 decision-time contract gate, pytest on 3.11–3.13 with coverage gate, dependency audit,
   synthetic training run, Docker build plus container smoke tests (rules-only and with a model).
 - **CD** (`cd.yml`): reuses CI as a gate, pushes to GitHub Container Registry, deploys to
   the matching GitHub environment, runs a post-deploy smoke test, and creates a release on prod.
@@ -877,7 +879,7 @@ either as a usage error (exit status 2). Blank values mean the default.
 │   └── config.py          FRE_* settings
 ├── tests/                 Unit, leakage and API tests
 ├── docs/                  Dataset, leakage plan, architecture, CI/CD
-├── scripts/               Smoke test + sample payloads
+├── scripts/               Smoke test, v2 replay, contract audit, latency benchmark, sample payloads
 ├── .github/workflows/     ci.yml, cd.yml, promote.yml
 ├── Dockerfile, docker-compose.yml, Makefile, pyproject.toml
 └── data/, models/         Git-ignored (dataset + artifacts)
@@ -914,6 +916,7 @@ either as a usage error (exit status 2). Blank values mean the default.
   - [x] Probes the `redis.asyncio` clients serving `FRE_SCORE_EXECUTION=async` too, concurrently, each ping bounded by `FRE_READY_TIMEOUT_S` (a hung Redis can't hang the probe)
 - [x] Optional API-key authentication before body parsing for v1 and v2 scoring, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
 - [x] Isolated pre-authorisation v2 rules endpoint with strict request schema, separate velocity/idempotency namespaces and a published rulebook (`POST /v2/score`, `GET /v2/rules`)
+  - [x] Decision-time contract gate: CI follows every call from the `/v2/*` handlers and fails if any code names a post-event field or label, with the call path (`make audit-contract`; the earlier audit covered v1 only and missed attribute reads)
   - [x] Reproducible replay run manifest: dataset SHA-256 / size / step range, replay parameters, served rulebook digest, model versions and git revision in the PaySim replay report, no timestamps or secrets ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 1)
   - [x] Fixture-backed integration through the real app: committed synthetic fixture, `--in-process` replay against a fresh `/v2` app with isolated state (`make replay-fixture`), golden report checked byte-for-byte in CI, redelivery and `409` conflict through the served path ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 2)
   - [x] Explicit transport-failure semantics for the replay: bounded retries with backoff on `429`/`502`/`503`/`504`, connection errors and timeouts, resending the identical payload so idempotency absorbs a lost-after-commit response; other errors and exhausted retries fail closed with no report (`--max-attempts`, `--retry-backoff`, `--timeout`, `manifest.replay.retry`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 3)
