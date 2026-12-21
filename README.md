@@ -31,6 +31,7 @@ flowchart LR
 
     subgraph offline["Offline, leakage-safe"]
         data[("PaySim CSV or<br/>synthetic data")]
+        audit["Data-quality gate<br/>schema · rows · SHA-256 pin"]
         train["Train + evaluate<br/>time split with embargo"]
         artifact[("Model + drift references<br/>optional SHA-256 pin")]
         replay["v2 replay vs amount baseline<br/>report + run manifest"]
@@ -55,8 +56,8 @@ flowchart LR
     v1 --> decision
     v2 --> decision
 
-    data --> train --> artifact -. "FRE_MODEL_PATH" .-> v1
-    data --> replay -- "chronological<br/>POST /v2/score" --> api
+    data --> audit --> train --> artifact -. "FRE_MODEL_PATH" .-> v1
+    audit --> replay -- "chronological<br/>POST /v2/score" --> api
     api --> metrics --> prom
     stream --> metrics
     api -. "labels joined to<br/>served decisions" .-> feedback
@@ -568,13 +569,20 @@ you need a strict order.
    kaggle datasets download -d ealaxi/paysim1 -p data/raw --unzip
    mv data/raw/PS_*.csv data/raw/paysim.csv
    ```
-2. Train:
+2. Audit it and pin it ([data-quality gate](docs/paysim-data-quality-gate.md)). The first run
+   prints `dataset.sha256` / `dataset.size_bytes`; record them, and later runs (yours or a
+   reviewer's) fail with exit status 2 if their copy is a different file:
+   ```bash
+   make audit-paysim                                    # schema + row checks, prints the digest
+   make audit-paysim PAYSIM_SHA256=<hex> PAYSIM_SIZE=<bytes>   # also verify the pin
+   ```
+3. Train:
    ```bash
    make train
    # or a quicker run on the first 500k rows:
    python -m fraud_engine.train --data data/raw/paysim.csv --nrows 500000
    ```
-3. Serve it:
+4. Serve it:
    ```bash
    FRE_MODEL_PATH=models/baseline.json make run
    ```
@@ -721,6 +729,7 @@ training pipeline, scoring, CI/CD and scaling notes are in
 make test        # everything + coverage (gate: 85%)
 make test-fast   # skip the slow end-to-end training tests
 make lint typecheck
+make audit-contract   # nothing behind /v2 may name a post-event field or label
 ```
 
 | File | Covers |
@@ -748,6 +757,7 @@ make lint typecheck
 | `test_train.py` | End-to-end training (logistic and `--model gbt`) on synthetic data, CLI, export parity gate |
 | `test_api.py` | v1 endpoints, validation, label rejection, batch limits, metrics |
 | `test_preauth_rules.py` | v2 contract rejection, rule scoring, API-key scope, idempotency and v1/v2 state isolation |
+| `test_preauth_contract_audit.py` | v2 release gate: no code reachable from `/v2/*` names a post-event field or label; leaks planted in a copy of the package (attribute read, widened schema, borrowed v1 helper, v1 engine) are each found; the audit errors rather than passing when it cannot find the routes |
 | `test_metrics.py` | Rule-hit counters, cumulative score histogram, no identifiers in labels |
 | `test_thresholds.py` | Alert-budget threshold selection: ties, saturation, ordering, test-window evaluation |
 | `test_exact_shares.py` | Review capacities and chronological split sizes match the decimal as written where float arithmetic is off by one |
@@ -780,7 +790,7 @@ feature/*  ──PR──▶  v1  ──promote──▶  staging  ──promote
                                        → deploy staging       → approval → deploy production → release
 ```
 
-- **CI** (`ci.yml`): ruff, mypy, pytest on 3.11–3.13 with coverage gate, dependency audit,
+- **CI** (`ci.yml`): ruff, mypy, v2 decision-time contract gate, pytest on 3.11–3.13 with coverage gate, dependency audit,
   synthetic training run, Docker build plus container smoke tests (rules-only and with a model).
 - **CD** (`cd.yml`): reuses CI as a gate, pushes to GitHub Container Registry, deploys to
   the matching GitHub environment, runs a post-deploy smoke test, and creates a release on prod.
@@ -801,7 +811,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_EXPLAIN_MODE` | `all` | `all`: model explanations on every response. `flagged`: only on `REVIEW` / `BLOCK` (scores and decisions unchanged; much cheaper with a GBT model) |
 | `FRE_SCORE_EXECUTION` | `auto` | Where `POST /v1/score` and `POST /v2/score` run: `inline` on the event loop (no worker-thread hop; in-memory backends only, refused at startup with Redis), `threadpool` in Starlette's worker pool, `auto` = `inline` when the velocity and idempotency stores are both in memory, else `threadpool`; `async` (opt-in) awaits the Redis velocity round trip on the loop with a `redis.asyncio` client (same keys and Lua script as the blocking client) and needs `FRE_VELOCITY_BACKEND=redis`, refused at startup otherwise; with `FRE_IDEMPOTENCY_BACKEND=redis` the idempotency claim/completion is awaited through a `redis.asyncio` client too (same entries as the blocking client). Reported on `/ready` |
 | `FRE_VELOCITY_WINDOW_STEPS` | `24` | Velocity look-back (PaySim steps = hours) |
-| `FRE_HIGH_AMOUNT_THRESHOLD` | `200000` | R003 threshold |
+| `FRE_HIGH_AMOUNT_THRESHOLD` | `200000` | Amount at/above which the high-amount rules fire (v1 `R003`, v2 `P002`); finite and ≥ 0, checked at startup |
 | `FRE_MAX_BATCH_SIZE` | `1000` | Batch endpoint limit |
 | `FRE_MAX_BODY_BYTES` | `2097152` | Max request body (bytes), enforced before JSON parsing: oversized `Content-Length` or streamed bodies get `413`, malformed `Content-Length` gets `400`. Must fit a full batch (~300 B per transaction) |
 | `FRE_ENVIRONMENT` | `local` | Reported by `/ready` |
@@ -827,6 +837,11 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_API_KEYS` | unset | Comma-separated API keys required on `/v1/*` and `/v2/*` (Bearer or `x-api-key`; 16-256 chars). Unset leaves scoring open |
 | `FRE_LABEL_API_KEYS` | unset | Separate keys for `POST /v1/labels`; unset falls back to `FRE_API_KEYS` |
 | `PORT` | `8000` | Container listen port |
+
+Settings are validated once, at startup. A value that does not parse fails with the variable
+named (`FRE_MAX_BATCH_SIZE='1.5' is not an integer`), and an out-of-range value (e.g.
+`FRE_REVIEW_THRESHOLD` above `FRE_BLOCK_THRESHOLD`) refuses to start; the stream CLI reports
+either as a usage error (exit status 2). Blank values mean the default.
 
 ## Project layout
 
@@ -864,7 +879,7 @@ are in [docs/cicd.md](docs/cicd.md).
 │   └── config.py          FRE_* settings
 ├── tests/                 Unit, leakage and API tests
 ├── docs/                  Dataset, leakage plan, architecture, CI/CD
-├── scripts/               Smoke test + sample payloads
+├── scripts/               Smoke test, v2 replay, contract audit, latency benchmark, sample payloads
 ├── .github/workflows/     ci.yml, cd.yml, promote.yml
 ├── Dockerfile, docker-compose.yml, Makefile, pyproject.toml
 └── data/, models/         Git-ignored (dataset + artifacts)
@@ -891,6 +906,7 @@ are in [docs/cicd.md](docs/cicd.md).
   - [x] Capture: served features joined to delayed labels in a JSONL log (`FRE_FEEDBACK_LOG_PATH`, `read_feedback` / `feedback_dataset`)
   - [x] Retrain from the feedback log (`train --feedback`) and deploy the result as a shadow model (`FRE_SHADOW_MODEL_PATH`)
   - [x] Promotion gate: candidate vs live on the unseen, labelled tail of the feedback log (`python -m fraud_engine.promote`, exit code = verdict)
+- [x] Fail-fast configuration: unparseable `FRE_*` values name the variable (`ConfigError`), `FRE_HIGH_AMOUNT_THRESHOLD` is range-checked at startup instead of failing every `/v2/score` request, and the stream CLI exits 2 with a usage error instead of a traceback
 - [x] Request body size limit enforced before JSON parsing (`FRE_MAX_BODY_BYTES`, `413` / `400`)
 - [x] Bounded in-memory velocity state: idle account keys evicted once outside the window, snapshot-exact (`fre_velocity_keys`, `fre_velocity_evicted_keys_total`)
 - [x] Idempotent scoring per `transaction_id`: retries replay the original result without re-recording velocity; reused id + different payload → `409` (`FRE_IDEMPOTENCY_CAPACITY`, `fre_idempotent_replays_total`)
@@ -900,11 +916,14 @@ are in [docs/cicd.md](docs/cicd.md).
   - [x] Probes the `redis.asyncio` clients serving `FRE_SCORE_EXECUTION=async` too, concurrently, each ping bounded by `FRE_READY_TIMEOUT_S` (a hung Redis can't hang the probe)
 - [x] Optional API-key authentication before body parsing for v1 and v2 scoring, with a separate scope for delayed labels (`FRE_API_KEYS`, `FRE_LABEL_API_KEYS`, `fre_auth_failures_total`)
 - [x] Isolated pre-authorisation v2 rules endpoint with strict request schema, separate velocity/idempotency namespaces and a published rulebook (`POST /v2/score`, `GET /v2/rules`)
+  - [x] Decision-time contract gate: CI follows every call from the `/v2/*` handlers and fails if any code names a post-event field or label, with the call path (`make audit-contract`; the earlier audit covered v1 only and missed attribute reads)
   - [x] Reproducible replay run manifest: dataset SHA-256 / size / step range, replay parameters, served rulebook digest, model versions and git revision in the PaySim replay report, no timestamps or secrets ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 1)
   - [x] Fixture-backed integration through the real app: committed synthetic fixture, `--in-process` replay against a fresh `/v2` app with isolated state (`make replay-fixture`), golden report checked byte-for-byte in CI, redelivery and `409` conflict through the served path ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 2)
   - [x] Explicit transport-failure semantics for the replay: bounded retries with backoff on `429`/`502`/`503`/`504`, connection errors and timeouts, resending the identical payload so idempotency absorbs a lost-after-commit response; other errors and exhausted retries fail closed with no report (`--max-attempts`, `--retry-backoff`, `--timeout`, `manifest.replay.retry`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 3)
   - [x] Value-weighted outcomes in the replay report: fraud value flagged / missed (`value_recall`) and legitimate value held up (`legitimate_value_flag_rate`, the customer-friction cost) with payment counts, overall, per transaction type and for the baseline; exact decimal sums (`value_report`, `value`)
   - [x] Decision-time baseline comparison in the replay report: one fixed amount rule on the same payments, counts of fraud and legitimate payments flagged by both / either / neither policy, and tie-aware average precision overall and per transaction type (`--baseline-amount`, `baseline_comparison`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), baseline slice)
+- [ ] Full-dataset PaySim benchmark of the v2 pre-authorisation policy ([#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96); needs the Kaggle download, which CI and the daily runs do not have)
+  - [x] Dataset provenance pin: the data-quality audit hashes the exact bytes it parses in the same pass and records `dataset.sha256` / `size_bytes` (same convention as the replay manifest); `--expect-sha256` / `--expect-size` (`make audit-paysim PAYSIM_SHA256=…`) fail closed with exit 2 on a different download, a truncated file or an edited copy, reported as the wrong file rather than as its first odd row (`DatasetProvenanceError`)
 - [x] Overflow-safe numerics: features saturate at `±float max` so schema-valid near-max amounts/balances (or a velocity window summing past it) can't make an account or destination return `500`; artifacts that can overflow the log-odds are rejected at load, runtime overflow fails closed
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)

@@ -7,7 +7,9 @@
 feature vector. This prevents a retrospective PaySim model from being
 silently applied to an authorisation decision.
 
-A non-empty `transaction_id` is required. It is the idempotency key for the payment attempt.\n\nExample request:
+A non-empty `transaction_id` is required. It is the idempotency key for the payment attempt.
+
+Example request:
 
 ```json
 {
@@ -32,6 +34,10 @@ The Pydantic request model rejects unknown fields. In particular, it rejects
 `isFlaggedFraud`. A valid request returns the shared `RiskResult` response
 shape with `model_version=preauth-rules-v2.1`, `model_score=null`, and
 P-prefixed rule reasons.
+
+The schema stops these fields arriving. The [contract audit](preauth-contract-audit.md)
+(`make audit-contract`, a CI step) stops the code from starting to use them: it follows every
+call from the `/v2/*` handlers and fails if any of it names one.
 
 ## Rulebook
 

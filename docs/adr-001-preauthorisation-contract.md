@@ -1,6 +1,7 @@
 # ADR-001: Separate pre-authorisation feature contract
 
-**Status:** Proposed implementation, not yet activated in serving or training  
+**Status:** Accepted. Serving is live as the rules-only `POST /v2/score` (criteria 1, 2 and
+the replay in 5); no model has been trained on `PREAUTH_FEATURE_NAMES` yet (criterion 3)  
 **Date:** 2026-11-05
 
 ## Problem
@@ -52,3 +53,5 @@ is synthetic; strong metrics on it do not establish real-world fraud efficacy.
 `tests/test_preauth.py` asserts stable ordering, finite values, required
 fields, and invariance to changes in post-event fields and labels. These
 tests protect the new contract only; they do not certify the legacy API.
+`make audit-contract` additionally fails CI if code reachable from `/v2/*` names a
+post-event field or label ([contract audit](preauth-contract-audit.md)).

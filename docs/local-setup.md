@@ -262,7 +262,7 @@ one place (load it with `set -a; source .env; set +a`).
 | `ModuleNotFoundError: fraud_engine` | Run from the repo root, inside the venv, after `pip install -e ".[dev]"` |
 | `Address already in use` on port 8000 | Stop the other process, or run on another port: `uvicorn fraud_engine.api:app --app-dir src --port 8001` (and `./scripts/smoke_test.sh http://localhost:8001`) |
 | `/ready` says `rules-only` after training | `FRE_MODEL_PATH` isn't set in *this* terminal, or the path is wrong. In Docker it must be `/app/models/...` |
-| API refuses to start with a `ValueError` | A setting is out of range, e.g. `FRE_REVIEW_THRESHOLD` above `FRE_BLOCK_THRESHOLD`. Unset it or fix the value |
+| API refuses to start with a `ValueError` | A setting is out of range, e.g. `FRE_REVIEW_THRESHOLD` above `FRE_BLOCK_THRESHOLD`, or does not parse (`ConfigError: FRE_MAX_BATCH_SIZE='1.5' is not an integer`: the message names the variable). Unset it or fix the value |
 | `failed to connect to the docker API` | Docker isn't running. Start Docker Desktop, or `sudo systemctl start docker` on Linux |
 | `scripts/smoke_test.sh: Permission denied` | `chmod +x scripts/smoke_test.sh`, or run `bash scripts/smoke_test.sh` |
 | `Connection refused` to Redis | Start Redis (section 4) or unset `FRE_VELOCITY_BACKEND` |

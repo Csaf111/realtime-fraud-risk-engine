@@ -19,6 +19,7 @@ flowchart LR
 
     subgraph offline["Offline, leakage-safe"]
         data[("PaySim CSV or<br/>synthetic data")]
+        audit["Data-quality gate<br/>schema · rows · SHA-256 pin"]
         train["Train + evaluate<br/>time split with embargo"]
         artifact[("Model + drift references<br/>optional SHA-256 pin")]
         replay["v2 replay vs amount baseline<br/>report + run manifest"]
@@ -43,8 +44,8 @@ flowchart LR
     v1 --> decision
     v2 --> decision
 
-    data --> train --> artifact -. "FRE_MODEL_PATH" .-> v1
-    data --> replay -- "chronological<br/>POST /v2/score" --> api
+    data --> audit --> train --> artifact -. "FRE_MODEL_PATH" .-> v1
+    audit --> replay -- "chronological<br/>POST /v2/score" --> api
     api --> metrics --> prom
     stream --> metrics
     api -. "labels joined to<br/>served decisions" .-> feedback
@@ -136,7 +137,9 @@ the rulebook, request example, authentication, limitations and release gates.
 
 ```mermaid
 flowchart TD
-    csv[("PaySim CSV<br/>data/raw/paysim.csv")] --> load["load_paysim<br/>+ validate_schema"]
+    csv[("PaySim CSV<br/>data/raw/paysim.csv")] --> gate{"paysim_audit<br/>rows + SHA-256 / size pin"}
+    gate -- "mismatch or bad row" --> gfail["exit 2, no report ✗"]
+    gate -- ok --> load["load_paysim<br/>+ validate_schema"]
     load --> drop["Drop isFlaggedFraud"]
     drop --> sort["Sort by step (stable)"]
     sort --> replay["Stream replay<br/>VelocityStore + compute_features<br/>(same code as API)"]
@@ -153,7 +156,10 @@ flowchart TD
     art -. "FRE_MODEL_PATH<br/>+ FRE_MODEL_SHA256 pin" .-> serve["API / container"]
 ```
 
-The serving side verifies the artifact's SHA-256 against `FRE_MODEL_SHA256` (and
+Both ends are pinned. On the way in, the [data-quality gate](paysim-data-quality-gate.md)
+hashes the exact bytes it validates and, given `--expect-sha256` / `--expect-size`, refuses a
+copy that is not the recorded one (`make audit-paysim PAYSIM_SHA256=…`); the replay manifest
+records the same digest. The serving side verifies the artifact's SHA-256 against `FRE_MODEL_SHA256` (and
 `FRE_SHADOW_MODEL_SHA256`) on the bytes it parses, and refuses to start on a mismatch.
 `/ready` exposes the loaded digests so a rollout can be checked replica by replica.
 
@@ -213,7 +219,7 @@ flowchart LR
     v1 -- "Promote PR" --> stg["staging"]
     stg -- "Promote PR" --> prod["prod"]
 
-    v1 -. push .-> CI["CI<br/>lint · mypy · tests 3.11–3.13<br/>synthetic training · Docker smoke"]
+    v1 -. push .-> CI["CI<br/>lint · mypy · v2 contract gate · tests 3.11–3.13<br/>synthetic training · Docker smoke"]
     stg -. push .-> CDs["CD: CI gate → GHCR :staging → deploy staging"]
     prod -. push .-> CDp["CD: CI gate → GHCR :prod/:latest/:vX → approval → deploy production → release"]
 ```
@@ -228,4 +234,4 @@ flowchart LR
 | Throughput | Single uvicorn worker; `/v1/score` and `/v2/score` run inline on the event loop when all state is in memory (`FRE_SCORE_EXECUTION=auto`), in the worker pool with Redis backends (or awaited on the loop with the `redis.asyncio` velocity and idempotency clients via opt-in `FRE_SCORE_EXECUTION=async`); `/ready` returns `503` while a configured Redis backend is unreachable, so a load balancer drains that replica | Horizontal replicas behind a load balancer with the Redis velocity backend |
 | Ingestion | Synchronous HTTP; `fraud_engine.stream` consumes a Kafka topic and produces results/dead letters back to topics (at-least-once), with consumer-group rebalance hooks, graceful SIGTERM shutdown and textfile metrics | Per-partition watermarks; consumer lag in the metrics file |
 | Feedback | `POST /v1/labels` joins labels to served decisions; optional JSONL feedback log of served features + labels; `train --feedback` retrains a candidate for shadow deployment; `fraud_engine.promote` gates candidate vs live on the unseen labelled tail | Scheduled retrain + gate in CI |
-| Monitoring | Counters, latency and score histograms, per-rule hits, rolling score PSI and per-feature PSI vs training references | Delayed-label precision/recall |
+| Monitoring | Counters, latency and score histograms, per-rule hits, rolling score PSI and per-feature PSI vs training references, delayed-label precision/recall | The same decision and label metrics for v2 traffic, which v1's exclude by design |

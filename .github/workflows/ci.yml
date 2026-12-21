@@ -38,6 +38,8 @@ jobs:
         run: ruff format --check .
       - name: mypy
         run: mypy
+      - name: v2 decision-time contract gate
+        run: python scripts/audit_preauth_contract.py --contract v2 --strict
 
   test:
     name: Tests (py${{ matrix.python-version }})
