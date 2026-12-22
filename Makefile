@@ -9,9 +9,11 @@ help:  ## Show targets
 install:  ## Install package with dev + train extras
 	$(PY) -m pip install -e ".[dev]"
 
-lint:  ## Ruff lint + format check
+lint:  ## Ruff lint + format check, workflow lint (actionlint) and shell lint (shellcheck)
 	ruff check .
 	ruff format --check .
+	actionlint
+	shellcheck scripts/*.sh
 
 format:  ## Auto-format
 	ruff check --fix .

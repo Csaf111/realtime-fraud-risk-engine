@@ -39,11 +39,14 @@ fi
 
 benign=$(score scripts/sample_benign.json)
 echo "benign -> ${benign}"
-echo "${benign}" | grep -q '"decision":"APPROVE"' || { echo "Expected APPROVE" >&2; exit 1; }
+grep -q '"decision":"APPROVE"' <<<"${benign}" || { echo "Expected APPROVE" >&2; exit 1; }
 
 fraud=$(score scripts/sample_fraud.json)
 echo "fraud  -> ${fraud}"
-echo "${fraud}" | grep -q '"decision":"BLOCK"' || { echo "Expected BLOCK" >&2; exit 1; }
+grep -q '"decision":"BLOCK"' <<<"${fraud}" || { echo "Expected BLOCK" >&2; exit 1; }
 
-curl -fsS "${BASE_URL}/metrics" | grep -q fre_decisions_total
+# Capture first, then match: `curl | grep -q` under pipefail can fail when grep exits early
+# and curl gets SIGPIPE on a large /metrics page.
+metrics=$(curl -fsS "${BASE_URL}/metrics")
+grep -q fre_decisions_total <<<"${metrics}" || { echo "Expected fre_decisions_total on /metrics" >&2; exit 1; }
 echo "Smoke test passed"

@@ -794,6 +794,8 @@ feature/*  ──PR──▶  v1  ──promote──▶  staging  ──promote
   synthetic training run, Docker build plus container smoke tests (rules-only and with a model).
 - **CD** (`cd.yml`): reuses CI as a gate, pushes to GitHub Container Registry, deploys to
   the matching GitHub environment, runs a post-deploy smoke test, and creates a release on prod.
+  A run with no deploy target says **publish only, NOT deployed** (or fails, with
+  `DEPLOY_REQUIRED=true`); a real deploy is green only if its smoke test passes.
 - **Promote** (`promote.yml`): manual button that opens `v1 → staging` or `staging → prod` PRs.
 
 The one-time GitHub settings (environments, approvals, branch protection, deploy webhook)
@@ -936,6 +938,7 @@ either as a usage error (exit status 2). Blank values mean the default.
       - [x] Idempotency: `AsyncRedisIdempotencyStore` (`redis.asyncio`, same entries/lease/token CAS as the blocking client, shared counters), so `async` also covers `FRE_IDEMPOTENCY_BACKEND=redis` with no worker-pool hop
   - [x] Same execution modes for `/v2/score`: pre-authorisation scoring inline on the loop with in-memory state, awaited on `redis.asyncio` clients with `FRE_SCORE_EXECUTION=async` (same `v2:` namespaces, idempotency and `409`/`503` contract)
   - [x] Single-round-trip Redis velocity update (Lua script instead of `WATCH`/`MULTI` retries; `FRE_REDIS_VELOCITY_ATOMIC=lua|watch`)
+- [x] Fail-closed CD deploy semantics ([#99](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/99)): a run without a deploy target is labelled publish-only (or fails with `DEPLOY_REQUIRED=true`), a webhook without a health-check URL is refused before deploying, a real deploy must pass its smoke test, the webhook URL never reaches logs or argv (`scripts/deploy.sh`); `actionlint` + `shellcheck` in CI
 
 ## Acknowledgements
 

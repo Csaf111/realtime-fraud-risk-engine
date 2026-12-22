@@ -7,7 +7,12 @@ name: CD
 #
 # Deploy target is pluggable: set an environment secret DEPLOY_WEBHOOK_URL (Render, Railway,
 # Coolify, a custom endpoint...) and an environment variable APP_URL for the post-deploy
-# smoke test. Without them the image is still published and the job explains what's missing.
+# smoke test. scripts/deploy.sh decides the outcome and never reports a no-op as a deploy:
+#   - no webhook                      -> outcome "publish-only" (warning + summary), or a
+#                                        failure when the environment sets DEPLOY_REQUIRED=true
+#   - webhook without APP_URL         -> fails before deploying (it could not be health-checked)
+#   - webhook + APP_URL               -> outcome "deployed", then the smoke test MUST pass
+# See docs/cicd.md for the configuration checklist.
 on:
   push:
     branches: [staging, prod]
@@ -97,23 +102,27 @@ jobs:
       IMAGE_REF: ${{ needs.publish.outputs.image }}@${{ needs.publish.outputs.digest }}
       DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
       APP_URL: ${{ vars.APP_URL }}
+    outputs:
+      outcome: ${{ steps.deploy.outputs.outcome }}
     steps:
       - uses: actions/checkout@v5
       - name: Trigger deployment
-        run: |
-          if [ -z "${DEPLOY_WEBHOOK_URL}" ]; then
-            echo "::notice title=No deploy target::Image ${IMAGE_REF} published. Set the DEPLOY_WEBHOOK_URL secret on this environment to deploy automatically."
-            exit 0
-          fi
-          curl -fsS -X POST "${DEPLOY_WEBHOOK_URL}" \
-            -H 'content-type: application/json' \
-            -d "{\"image\":\"${IMAGE_REF}\",\"environment\":\"${{ github.ref_name }}\",\"sha\":\"${GITHUB_SHA}\"}"
+        id: deploy
+        env:
+          DEPLOY_ENVIRONMENT: ${{ github.ref_name == 'prod' && 'production' || 'staging' }}
+          DEPLOY_REQUIRED: ${{ vars.DEPLOY_REQUIRED }}
+        run: ./scripts/deploy.sh
       - name: Post-deploy smoke test
-        if: env.APP_URL != ''
+        # Not optional once something was deployed: deploy.sh guarantees APP_URL is set
+        # whenever the outcome is "deployed", and this step failing fails the run.
+        if: steps.deploy.outputs.outcome == 'deployed'
         env:
           # Set the SMOKE_API_KEY secret on the environment once it runs with FRE_API_KEYS.
           FRE_SMOKE_API_KEY: ${{ secrets.SMOKE_API_KEY }}
         run: ./scripts/smoke_test.sh "${APP_URL}"
+      - name: Deployment summary
+        if: steps.deploy.outputs.outcome == 'deployed'
+        run: echo "Post-deploy smoke test passed against the configured APP_URL." >> "$GITHUB_STEP_SUMMARY"
 
   release:
     name: GitHub release
@@ -127,6 +136,8 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # "deployed" (smoke test passed) or "publish-only" (image released, nothing deployed).
+          DEPLOY_OUTCOME: ${{ needs.deploy.outputs.outcome }}
         run: |
           tag="v${{ needs.publish.outputs.version }}-build.${{ github.run_number }}"
           # A re-run keeps github.run_number, so the tag may already exist from the first
@@ -141,4 +152,4 @@ jobs:
             exit 1
           fi
           gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes \
-            --notes "Image: \`${{ needs.publish.outputs.image }}@${{ needs.publish.outputs.digest }}\`"
+            --notes "Image: \`${{ needs.publish.outputs.image }}@${{ needs.publish.outputs.digest }}\`. Deployment outcome: ${DEPLOY_OUTCOME}."
