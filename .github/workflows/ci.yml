@@ -38,6 +38,10 @@ jobs:
         run: ruff format --check .
       - name: mypy
         run: mypy
+      - name: Workflow lint (actionlint, with shellcheck on every run block)
+        run: actionlint -color
+      - name: Shell script lint
+        run: shellcheck scripts/*.sh
       - name: v2 decision-time contract gate
         run: python scripts/audit_preauth_contract.py --contract v2 --strict
 
@@ -136,7 +140,7 @@ jobs:
         run: |
           docker run -d --name fre -p 8000:8000 realtime-fraud-risk-engine:ci
           ./scripts/smoke_test.sh http://localhost:8000
-          docker inspect --format '{{.Config.User}}' fre | grep -q app
+          [ "$(docker inspect --format '{{.Config.User}}' fre)" = "app" ]
       - uses: actions/download-artifact@v4
         with:
           name: synthetic-model
@@ -152,7 +156,8 @@ jobs:
             -e FRE_API_KEYS="${FRE_SMOKE_API_KEY}" \
             realtime-fraud-risk-engine:ci
           ./scripts/smoke_test.sh http://localhost:8001
-          curl -fsS http://localhost:8001/ready | grep -q '"rules+model"'
+          ready=$(curl -fsS http://localhost:8001/ready)
+          grep -q '"rules+model"' <<<"${ready}"
       - name: Container logs
         if: always()
         run: |
