@@ -10,7 +10,8 @@ RUN pip wheel --wheel-dir /wheels .
 FROM python:3.12-slim AS runtime
 
 ARG VERSION=dev
-ARG GIT_SHA=unknown
+# Empty unless the build passes it (CI and CD pass the commit SHA).
+ARG GIT_SHA=""
 LABEL org.opencontainers.image.title="realtime-fraud-risk-engine" \
       org.opencontainers.image.description="Explainable real-time fraud risk scoring API" \
       org.opencontainers.image.version="${VERSION}" \
@@ -22,6 +23,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     FRE_ENVIRONMENT=docker \
+    FRE_REVISION="${GIT_SHA}" \
     PORT=8000
 
 RUN groupadd --system app && useradd --system --gid app --home /app app

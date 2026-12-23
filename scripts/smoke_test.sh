@@ -6,6 +6,9 @@ set -euo pipefail
 
 BASE_URL="${1:-http://localhost:8000}"
 API_KEY="${FRE_SMOKE_API_KEY:-}"
+EXPECTED_REVISION="${FRE_SMOKE_EXPECTED_REVISION:-}"
+REVISION_TIMEOUT="${FRE_SMOKE_REVISION_TIMEOUT_S:-300}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 echo "Smoke testing ${BASE_URL}"
 
 # The key goes to curl through a file descriptor, never on its command line.
@@ -28,6 +31,10 @@ retry() {
 }
 
 retry "${BASE_URL}/health"
+if [ -n "${EXPECTED_REVISION}" ]; then
+  python3 "${SCRIPT_DIR}/wait_for_revision.py" "${BASE_URL}" \
+    --expected "${EXPECTED_REVISION}" --timeout "${REVISION_TIMEOUT}"
+fi
 curl -fsS "${BASE_URL}/ready"; echo
 
 if [ -n "${API_KEY}" ]; then
