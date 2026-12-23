@@ -44,6 +44,10 @@ flowchart LR
         feedback[("Feedback log<br/>served features + label")]
     end
 
+    subgraph delivery["Delivery"]
+        cd["CD: image@digest built from commit<br/>deploy hook → smoke test"]
+    end
+
     client -- "POST /v1/score<br/>POST /v2/score" --> api
     client -. "POST /v1/labels (delayed)" .-> api
     api <-- "claim / replay<br/>transaction_id" --> idem
@@ -64,6 +68,7 @@ flowchart LR
     feedback -- "retrain" --> train
     feedback --> gate
     artifact --> gate
+    cd -. "GET /ready until revision<br/>= deployed commit (bounded)" .-> api
 ```
 
 More detail: [architecture](docs/architecture.md) ·
@@ -181,7 +186,7 @@ Interactive docs live at `/docs` (Swagger) and `/redoc`.
 | `POST` | `/v2/score` | Pre-authorisation rules-only scoring under a separate request contract |
 | `GET` | `/v2/rules` | The pre-authorisation rulebook (P001–P006) |
 | `GET` | `/health` | Liveness |
-| `GET` | `/ready` | Readiness + mode (`rules-only` / `rules+model`) + model version; pings Redis backends (including the `redis.asyncio` clients in `async` mode, each bounded by `FRE_READY_TIMEOUT_S`) and returns `503` if one is unreachable |
+| `GET` | `/ready` | Readiness + mode (`rules-only` / `rules+model`) + model version + running `revision` (Git SHA from `FRE_REVISION`, `null` if unset); pings Redis backends (including the `redis.asyncio` clients in `async` mode, each bounded by `FRE_READY_TIMEOUT_S`) and returns `503` if one is unreachable |
 | `GET` | `/metrics` | Prometheus-format counters, latency histogram, per-rule hits, score histogram |
 
 The separate [pre-authorisation v2 contract](docs/preauthorisation-v2.md) accepts only initiation-time facts and prior velocity; it rejects post-event balances and labels. It is rules-only, uses isolated velocity/idempotency namespaces, and is not a calibrated fraud probability. A non-empty transaction ID and an enabled idempotency backend are required; if idempotency is disabled, v2 returns `503`.
@@ -740,6 +745,7 @@ make audit-contract   # nothing behind /v2 may name a post-event field or label
 | `test_state_redis_async.py` | Async Redis velocity client (`redis.asyncio`, fakeredis): byte-identical keys and snapshots vs the sync client (Lua and `WATCH`), interleaved sync/async writers sharing state, atomic concurrent bursts, `WATCH` retries/give-up, engine async path == sync path, `FRE_SCORE_EXECUTION=async` API (replay, `409`, in-flight duplicate claimed off the loop, claim released on failure, fail-fast without Redis) |
 | `test_score_execution.py` | `FRE_SCORE_EXECUTION`: mode resolution from the live backends, scoring on/off the event loop, identical responses inline vs threadpool, in-flight duplicates waiting off the loop, fail-fast `inline` + Redis |
 | `test_readiness.py` | `/ready`: Redis outage → `503` and recovery, only configured backends probed, no secrets in the body, `async` mode probing the `redis.asyncio` clients (an async-only outage still drains the replica), hung pings cut off at `FRE_READY_TIMEOUT_S`, pings concurrent, timeout validation |
+| `test_revision_verification.py` | Deployed-revision check: `/ready` reports `FRE_REVISION` (validated, lowercase, `null` when unset); the poller passes only on `200` + `ready` + the exact commit, keeps polling through stale, not-ready, missing, malformed and unreachable answers, stops at its deadline, never prints the URL or a non-SHA value; `smoke_test.sh` against a stub server on the old revision fails before scoring; CI/CD wiring |
 | `test_preauth_execution.py` | `FRE_SCORE_EXECUTION` for `POST /v2/score`: v2 velocity recorded on/off the loop per mode, `async` awaiting Redis with no worker-pool use, byte-identical v2 responses across inline / threadpool / async (memory and Redis idempotency), `v2:` namespace kept, `503` without idempotency, in-flight duplicates waiting off the loop, claims released on failure |
 | `test_idempotency_redis.py` | Shared idempotency (fakeredis): cross-replica replay and `409`, waiting duplicates, lease expiry/takeover, TTL, two API replicas recording velocity once |
 | `test_idempotency_redis_async.py` | Async Redis idempotency client (`redis.asyncio`, fakeredis): replays/conflicts across sync and async clients, byte-compatible entries, waiting duplicates that don't block the loop, lease takeover, `WATCH` retries/give-up, `FRE_SCORE_EXECUTION=async` + `FRE_IDEMPOTENCY_BACKEND=redis` API with no worker-pool use, async and threadpool replicas sharing replays, `503` on an in-flight duplicate |
@@ -795,7 +801,9 @@ feature/*  ──PR──▶  v1  ──promote──▶  staging  ──promote
 - **CD** (`cd.yml`): reuses CI as a gate, pushes to GitHub Container Registry, deploys to
   the matching GitHub environment, runs a post-deploy smoke test, and creates a release on prod.
   A run with no deploy target says **publish only, NOT deployed** (or fails, with
-  `DEPLOY_REQUIRED=true`); a real deploy is green only if its smoke test passes.
+  `DEPLOY_REQUIRED=true`); a real deploy is green only if its smoke test passes, and the
+  smoke test first waits (bounded) for `/ready` to report the deployed commit, so a rollout
+  still serving the previous revision fails ([revision verification](docs/cicd.md#deployed-revision-verification)).
 - **Promote** (`promote.yml`): manual button that opens `v1 → staging` or `staging → prod` PRs.
 
 The one-time GitHub settings (environments, approvals, branch protection, deploy webhook)
@@ -818,6 +826,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_MAX_BODY_BYTES` | `2097152` | Max request body (bytes), enforced before JSON parsing: oversized `Content-Length` or streamed bodies get `413`, malformed `Content-Length` gets `400`. Must fit a full batch (~300 B per transaction) |
 | `FRE_ENVIRONMENT` | `local` | Reported by `/ready` |
 | `FRE_READY_TIMEOUT_S` | `2` | Upper bound (seconds, finite, > 0) on each dependency ping made by `/ready`; a backend slower than this is reported as `error: TimeoutError` and the probe answers `503`. Keep it below the load balancer's probe timeout |
+| `FRE_REVISION` | unset (`null` on `/ready`) | Git commit SHA the running image was built from (7–64 hex characters); the Dockerfile sets it from the `GIT_SHA` build arg. `/ready` reports it as `revision`, and CD waits for it to equal the deployed commit ([revision verification](docs/cicd.md#deployed-revision-verification)) |
 | `FRE_VELOCITY_BACKEND` | `memory` | `memory` (per process) or `redis` (shared across replicas; needs the `redis` extra) |
 | `FRE_REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL for the `redis` backend |
 | `FRE_REDIS_KEY_PREFIX` | `fre:velocity` | Namespace for velocity keys in Redis |
@@ -939,6 +948,7 @@ either as a usage error (exit status 2). Blank values mean the default.
   - [x] Same execution modes for `/v2/score`: pre-authorisation scoring inline on the loop with in-memory state, awaited on `redis.asyncio` clients with `FRE_SCORE_EXECUTION=async` (same `v2:` namespaces, idempotency and `409`/`503` contract)
   - [x] Single-round-trip Redis velocity update (Lua script instead of `WATCH`/`MULTI` retries; `FRE_REDIS_VELOCITY_ATOMIC=lua|watch`)
 - [x] Fail-closed CD deploy semantics ([#99](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/99)): a run without a deploy target is labelled publish-only (or fails with `DEPLOY_REQUIRED=true`), a webhook without a health-check URL is refused before deploying, a real deploy must pass its smoke test, the webhook URL never reaches logs or argv (`scripts/deploy.sh`); `actionlint` + `shellcheck` in CI
+  - [x] Deployed-revision verification ([#102](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/102)): the image bakes its commit into `FRE_REVISION`, `/ready` reports it as `revision`, and the post-deploy smoke test polls `/ready` with a bounded timeout until that exact commit is serving and ready, so an asynchronous rollout still on the previous revision fails the deploy instead of passing on the old service; same check in staging, production and the CI Docker job (`scripts/wait_for_revision.py`, `ROLLOUT_TIMEOUT_S`)
 
 ## Acknowledgements
 

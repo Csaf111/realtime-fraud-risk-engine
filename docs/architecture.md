@@ -32,6 +32,10 @@ flowchart LR
         feedback[("Feedback log<br/>served features + label")]
     end
 
+    subgraph delivery["Delivery"]
+        cd["CD: image@digest built from commit<br/>deploy hook → smoke test"]
+    end
+
     client -- "POST /v1/score<br/>POST /v2/score" --> api
     client -. "POST /v1/labels (delayed)" .-> api
     api <-- "claim / replay<br/>transaction_id" --> idem
@@ -52,6 +56,7 @@ flowchart LR
     feedback -- "retrain" --> train
     feedback --> gate
     artifact --> gate
+    cd -. "GET /ready until revision<br/>= deployed commit (bounded)" .-> api
 ```
 
 The same diagram opens the [README](../README.md#start-here); a test keeps the two identical.

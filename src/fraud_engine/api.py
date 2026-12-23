@@ -560,6 +560,9 @@ def create_app(
             "mode": eng.mode,
             "model_version": eng.model_version,
             "environment": settings.environment,
+            # Git commit the image was built from (FRE_REVISION), null when not set. CD
+            # polls this until it equals the commit it deployed (issue #102).
+            "revision": settings.revision,
             "score_execution": str(request.app.state.score_execution),
             "drift_reference": "loaded" if request.app.state.metrics.drift else "none",
             "feature_drift_reference": (
