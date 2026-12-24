@@ -74,7 +74,8 @@ flowchart LR
 More detail: [architecture](docs/architecture.md) ·
 [leakage controls](docs/leakage-safe-preprocessing.md) ·
 [v2 pre-authorisation contract](docs/preauthorisation-v2.md) ·
-[replay benchmark](docs/paysim-preauth-replay.md) · [threat model](docs/threat-model.md)
+[replay benchmark](docs/paysim-preauth-replay.md) · [threat model](docs/threat-model.md) ·
+[every doc, grouped](#documentation)
 
 ### Results summary
 
@@ -133,7 +134,9 @@ See [the decision-time contract](docs/decision-time-contract.md) and
 - [API](#api)
 - [How scoring works](#how-scoring-works)
 - [Training on PaySim](#training-on-paysim)
+- [Streaming mode](#streaming-mode-kafka-skeleton)
 - [Architecture](#architecture)
+- [Documentation](#documentation)
 - [Testing](#testing)
 - [Docker](#docker)
 - [CI/CD and branches](#cicd-and-branches)
@@ -728,6 +731,47 @@ The component diagram is at the top, in [Start here](#start-here). Request seque
 training pipeline, scoring, CI/CD and scaling notes are in
 [docs/architecture.md](docs/architecture.md).
 
+## Documentation
+
+Every page in [`docs/`](docs/), grouped by the question it answers. A test fails if a new
+page is not listed here.
+
+**Design and contracts**
+
+- [Architecture](docs/architecture.md): components, request sequences, training pipeline, scaling notes
+- [ADR-001: separate pre-authorisation feature contract](docs/adr-001-preauthorisation-contract.md): why v2 exists and what it must not read
+- [Decision-time contract](docs/decision-time-contract.md): which inputs exist before authorisation, field by field
+- [Pre-authorisation v2](docs/preauthorisation-v2.md): `POST /v2/score` request, rulebook and error contract
+- [Contract audit](docs/preauth-contract-audit.md): the CI gate that fails if `/v2` code names a post-event field or label
+- [Request correlation](docs/request-correlation.md): how the untrusted `x-request-id` header is bounded
+- [Streaming consumer](docs/streaming.md): Kafka mode, at-least-once delivery, redelivery and rebalances
+
+**Data and leakage**
+
+- [PaySim dataset](docs/dataset-paysim.md): source, licence, schema and known artefacts
+- [Data-quality gate](docs/paysim-data-quality-gate.md): schema / row checks and the SHA-256 pin
+- [Leakage-safe preprocessing](docs/leakage-safe-preprocessing.md): every leakage path and the control for it
+
+**Evaluation**
+
+- [Replay benchmark](docs/paysim-preauth-replay.md): v2 against a fixed amount baseline, value-weighted outcomes, run manifest
+- [Alert-budget evaluation](docs/alert-budget-evaluation.md): precision and recall at a fixed review capacity
+- [Partition-aware alert budgets](docs/holdout-alert-metrics.md): the same, per train / validation / test partition
+- [Tie-aware average precision](docs/average-precision.md): how AP is computed when scores tie
+- [Temporal holdout protocol](docs/temporal-holdout-protocol.md): point-in-time split planner with embargo
+- [Temporal holdout CLI](docs/holdout-cli.md): score a supplied holdout reproducibly from the command line
+- [Temporal evaluation windows](docs/temporal-evaluation-windows.md): purged chronological windows for later experiments
+- [Latency benchmark](docs/performance-benchmark.md): bounded local HTTP load probe
+
+**Operations and risk**
+
+- [Local setup](docs/local-setup.md): from a bare machine to a scoring API on macOS, Linux or Windows
+- [CI/CD](docs/cicd.md): branches, gates, deploy semantics and revision verification
+- [Model artifact integrity](docs/model-artifact-integrity.md): what the SHA-256 pin does and does not protect
+- [Threat model](docs/threat-model.md): assets, trust boundaries, abuse cases and controls
+- [Operational risk register](docs/operational-risk-register.md): input integrity, known limitations and release gates
+- [Incident response](docs/incident-response.md): severity, triage, rollback and evidence
+
 ## Testing
 
 ```bash
@@ -861,6 +905,10 @@ either as a usage error (exit status 2). Blank values mean the default.
 ├── src/fraud_engine/
 │   ├── api.py             FastAPI app (create_app factory)
 │   ├── auth.py            Optional API-key auth middleware (score / labels scopes)
+│   ├── limits.py          Request body size limit, enforced before JSON parsing
+│   ├── request_id.py      Pure ASGI middleware: x-request-id on every response
+│   ├── request_ids.py     Validation of the untrusted x-request-id header
+│   ├── http_metrics.py    HTTP response metrics by route template and status
 │   ├── scoring.py         RiskEngine: features → rules → model → decision
 │   ├── features.py        Shared online/offline feature code
 │   ├── state.py           Point-in-time VelocityStore + backend factory
@@ -871,13 +919,23 @@ either as a usage error (exit status 2). Blank values mean the default.
 │   ├── idempotency_redis.py  Shared Redis idempotency store (optional extra)
 │   ├── idempotency_redis_async.py  redis.asyncio idempotency client (FRE_SCORE_EXECUTION=async)
 │   ├── rules.py           Retrospective rulebook R001–R008
+│   ├── preauth.py         Pre-authorisation feature contract (fields known before authorisation)
 │   ├── preauth_rules.py   Decision-time v2 rulebook P001–P006
 │   ├── model.py           Pure-Python logistic baseline + exact explanations
 │   ├── trees.py           Pure-Python gradient-boosted trees + exact TreeSHAP
 │   ├── artifacts.py       Model artifact loader (dispatch on model_type)
+│   ├── stream.py          Streaming consumer (Kafka / JSONL), dead letters, rebalance hooks
+│   ├── paysim_audit.py    PaySim data-quality gate + SHA-256 / size pin
 │   ├── preprocessing.py   Leakage-safe PaySim pipeline + checks
 │   ├── train.py           Training CLI
 │   ├── evaluation.py      Shared offline metrics: counts + rates, undefined = null
+│   ├── calibration.py     Brier score, ECE and reliability bins on the test window
+│   ├── thresholds.py      Review / block thresholds chosen from an alert budget on validation
+│   ├── alert_budget.py    Precision / recall at a fixed review capacity
+│   ├── average_precision.py  Tie-aware average precision
+│   ├── temporal_holdout.py   Point-in-time split planner with embargo
+│   ├── holdout_metrics.py    Per-partition alert-budget metrics on a holdout
+│   ├── holdout_cli.py     CLI: evaluate supplied scores on a temporal holdout
 │   ├── baseline.py        Fixed amount-threshold baseline the v2 replay is compared with
 │   ├── promote.py         Offline promotion gate: candidate vs live on labelled feedback
 │   ├── synthetic.py       PaySim-shaped generator for CI
@@ -890,7 +948,15 @@ either as a usage error (exit status 2). Blank values mean the default.
 │   └── config.py          FRE_* settings
 ├── tests/                 Unit, leakage and API tests
 ├── docs/                  Dataset, leakage plan, architecture, CI/CD
-├── scripts/               Smoke test, v2 replay, contract audit, latency benchmark, sample payloads
+├── scripts/
+│   ├── replay_paysim_preauth.py  Chronological v2 replay + baseline comparison report
+│   ├── audit_preauth_contract.py Release gate: /v2 code must not name post-event fields
+│   ├── temporal_windows.py       Purged chronological evaluation windows
+│   ├── latency_benchmark.py      Bounded local HTTP load probe
+│   ├── deploy.sh                 CD deploy step: deployed or publish-only, never silent
+│   ├── wait_for_revision.py      Poll /ready until the expected revision serves
+│   ├── smoke_test.sh             Smoke-test a running API
+│   └── sample_*.json             Sample v1 / v2 payloads
 ├── .github/workflows/     ci.yml, cd.yml, promote.yml
 ├── Dockerfile, docker-compose.yml, Makefile, pyproject.toml
 └── data/, models/         Git-ignored (dataset + artifacts)
@@ -947,6 +1013,7 @@ either as a usage error (exit status 2). Blank values mean the default.
       - [x] Idempotency: `AsyncRedisIdempotencyStore` (`redis.asyncio`, same entries/lease/token CAS as the blocking client, shared counters), so `async` also covers `FRE_IDEMPOTENCY_BACKEND=redis` with no worker-pool hop
   - [x] Same execution modes for `/v2/score`: pre-authorisation scoring inline on the loop with in-memory state, awaited on `redis.asyncio` clients with `FRE_SCORE_EXECUTION=async` (same `v2:` namespaces, idempotency and `409`/`503` contract)
   - [x] Single-round-trip Redis velocity update (Lua script instead of `WATCH`/`MULTI` retries; `FRE_REDIS_VELOCITY_ATOMIC=lua|watch`)
+- [x] Reviewer navigation kept honest by tests: a [documentation map](#documentation) listing every page in `docs/`, a project layout naming every module and script, and a check that every relative link and heading anchor in the README and `docs/` resolves (`tests/test_showcase_docs.py`)
 - [x] Fail-closed CD deploy semantics ([#99](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/99)): a run without a deploy target is labelled publish-only (or fails with `DEPLOY_REQUIRED=true`), a webhook without a health-check URL is refused before deploying, a real deploy must pass its smoke test, the webhook URL never reaches logs or argv (`scripts/deploy.sh`); `actionlint` + `shellcheck` in CI
   - [x] Deployed-revision verification ([#102](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/102)): the image bakes its commit into `FRE_REVISION`, `/ready` reports it as `revision`, and the post-deploy smoke test polls `/ready` with a bounded timeout until that exact commit is serving and ready, so an asynchronous rollout still on the previous revision fails the deploy instead of passing on the old service; same check in staging, production and the CI Docker job (`scripts/wait_for_revision.py`, `ROLLOUT_TIMEOUT_S`)
 
