@@ -26,12 +26,18 @@ def _expected_cells(report: dict[str, Any], average_precision: float) -> list[st
     c = report["confusion"]
     n, flagged = report["transactions"], report["flagged_count"]
     tp, fraud = c["true_positive"], c["true_positive"] + c["false_negative"]
+    ci = report["confidence_95"]
+
+    def interval(rate: str) -> str:
+        lower, upper = ci[rate]
+        return f"95% CI {lower:.3f}\u2013{upper:.3f}"  # en dash, as in the README
+
     return [
         str(n),
         f"{report['fraud_prevalence']:.2%} ({fraud}/{n})",
         f"{report['review_rate']:.2%} ({flagged}/{n})",
-        f"{report['precision']:.3f} ({tp}/{flagged})",
-        f"{report['recall']:.3f} ({tp}/{fraud})",
+        f"{report['precision']:.3f} ({tp}/{flagged}; {interval('precision')})",
+        f"{report['recall']:.3f} ({tp}/{fraud}; {interval('recall')})",
         f"{average_precision:.3f}",
     ]
 
