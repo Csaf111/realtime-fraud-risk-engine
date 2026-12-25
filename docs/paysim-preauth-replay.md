@@ -132,6 +132,14 @@ byte-identical to the golden; outages longer than the policy and `409` conflicts
   transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`), average precision
   overall and per type, value-weighted outcomes overall and per type, the baseline comparison
   and the run manifest described below.
+- Every block with counts and rates (overall, each transaction type, and the baseline) also has
+  `confidence_95`: 95% Wilson score intervals `[lower, upper]` for `fraud_prevalence`,
+  `review_rate`, `precision` and `recall`, each `null` exactly when its rate is. On the
+  fixture, v2 precision 0.750 (3/4) has the interval `[0.301, 0.954]` and the baseline's
+  0.667 (2/3) has `[0.208, 0.939]`: almost the same range, which is the honest reading of
+  26 rows. The intervals assume independent rows and a fixed denominator, so on real data
+  with repeat accounts they understate the uncertainty
+  ([README](../README.md#confidence-intervals)).
 
 ## Baseline comparison
 

@@ -13,6 +13,9 @@ once:
   the operator wrote, not on its binary approximation. In floats ``100 * 0.07`` is slightly
   more than 7, so rounding up would report 8 alerts, and ``100 * 0.29`` is slightly less
   than 29, so rounding down would report 28.
+* A rate from a small denominator comes with its uncertainty: ``outcome_report`` gives a
+  95% Wilson score interval beside prevalence, review rate, precision and recall, so
+  "precision 0.75 (3/4)" also says it is consistent with anything from about 0.30 to 0.95.
 
 Evaluation only: labels are read after scoring and nothing here feeds a feature, a rule or
 a model. Pure Python, so it is usable without numpy or scikit-learn.
@@ -108,11 +111,59 @@ def value_report(outcomes: Iterable[tuple[int, int, float]]) -> dict[str, Any]:
     }
 
 
+# Two-sided 95% standard-normal quantile, Φ⁻¹(0.975), to double precision.
+Z_95 = 1.959963984540054
+# Interval bounds are reported to this many decimals: far finer than any sample this
+# project evaluates can resolve, and stable to read in a committed golden report.
+INTERVAL_DECIMALS = 6
+
+
+def wilson_interval(successes: int, trials: int, *, z: float = Z_95) -> tuple[float, float] | None:
+    """Wilson score interval for a binomial proportion ``successes / trials``.
+
+    Chosen over the textbook normal ("Wald") interval because fraud metrics live at the
+    edges: precision on a handful of alerts, recall on a few dozen frauds, review rates
+    near zero. There the Wald interval collapses to zero width at 0/n or n/n and can
+    leave ``[0, 1]``; Wilson stays inside it and keeps a sensible width, so 3/3 reads as
+    "somewhere between 0.44 and 1", not "exactly 1".
+
+    Returns ``None`` when ``trials`` is zero (the rate itself is undefined), never a
+    made-up ``(0, 0)``. Bounds are exact at the edges: 0 successes gives a lower bound of
+    0.0 and ``trials`` successes an upper bound of 1.0.
+    """
+    if trials < 0 or not 0 <= successes <= trials:
+        raise ValueError("need 0 <= successes <= trials")
+    if not math.isfinite(z) or z <= 0:
+        raise ValueError("z must be a positive finite number")
+    if trials == 0:
+        return None
+    p = successes / trials
+    z2 = z * z
+    denominator = 1 + z2 / trials
+    centre = (p + z2 / (2 * trials)) / denominator
+    half_width = (z / denominator) * math.sqrt(p * (1 - p) / trials + z2 / (4 * trials * trials))
+    lower = 0.0 if successes == 0 else max(0.0, centre - half_width)
+    upper = 1.0 if successes == trials else min(1.0, centre + half_width)
+    return round(lower, INTERVAL_DECIMALS), round(upper, INTERVAL_DECIMALS)
+
+
+def _interval(successes: int, trials: int) -> list[float] | None:
+    bounds = wilson_interval(successes, trials)
+    return None if bounds is None else list(bounds)
+
+
 def outcome_report(outcomes: Iterable[tuple[int, int]]) -> dict[str, Any]:
     """Counts and rates for ``(is_fraud, is_flagged)`` pairs.
 
     Precision is ``None`` when nothing was flagged, recall when there was no fraud, and
     prevalence and review rate when there were no transactions at all.
+
+    ``confidence_95`` gives a 95% Wilson score interval ``[lower, upper]`` for each of
+    those rates, ``None`` exactly when the rate is. Each treats its denominator as fixed
+    (precision given the alerts raised, recall given the frauds present) and the rows as
+    independent draws, which payments from one account are not: read the intervals as
+    "how much could this move on another sample of the same size", a floor on the
+    uncertainty rather than a guarantee.
     """
     tp = fp = fn = tn = 0
     for label, flagged in outcomes:
@@ -137,5 +188,12 @@ def outcome_report(outcomes: Iterable[tuple[int, int]]) -> dict[str, Any]:
             "false_positive": fp,
             "false_negative": fn,
             "true_negative": tn,
+        },
+        "confidence_95": {
+            "method": "wilson",
+            "fraud_prevalence": _interval(tp + fn, total),
+            "review_rate": _interval(tp + fp, total),
+            "precision": _interval(tp, tp + fp),
+            "recall": _interval(tp, tp + fn),
         },
     }

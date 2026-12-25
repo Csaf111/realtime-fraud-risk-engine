@@ -81,10 +81,10 @@ More detail: [architecture](docs/architecture.md) ·
 
 | Policy, data | Transactions | Fraud prevalence | Review rate | Precision | Recall | Average precision | Fraud value flagged | Legitimate value flagged | Calibration |
 |---|---|---|---|---|---|---|---|---|---|
-| v2 rules, fixture replay (A) | 26 | 23.08% (6/26) | 15.38% (4/26) | 0.750 (3/4) | 0.500 (3/6) | 0.602 | 99.63% (416,025 / 417,580) | 1.14% (3,000 / 263,523.59) | n/a (not a probability) |
-| Baseline: amount ≥ 200,000, same fixture (A) | 26 | 23.08% (6/26) | 11.54% (3/26) | 0.667 (2/3) | 0.333 (2/6) | 0.443 | 99.38% (415,000 / 417,580) | 94.87% (250,000 / 263,523.59) | n/a (not a probability) |
-| v1 rules only, synthetic test window (B) | 1600 | 1.125% (18/1600) | 3.1875% (51/1600) | 0.353 (18/51) | 1.000 (18/18) | 0.447 | n/a (not reported) | n/a (not reported) | n/a (not a probability) |
-| v1 logistic model, synthetic test window (B) | 1600 | 1.125% (18/1600) | 1.125% (18/1600) | 1.000 (18/18) | 1.000 (18/18) | 1.000 | n/a (not reported) | n/a (not reported) | ECE 0.0004 |
+| v2 rules, fixture replay (A) | 26 | 23.08% (6/26) | 15.38% (4/26) | 0.750 (3/4; 95% CI 0.301–0.954) | 0.500 (3/6; 95% CI 0.188–0.812) | 0.602 | 99.63% (416,025 / 417,580) | 1.14% (3,000 / 263,523.59) | n/a (not a probability) |
+| Baseline: amount ≥ 200,000, same fixture (A) | 26 | 23.08% (6/26) | 11.54% (3/26) | 0.667 (2/3; 95% CI 0.208–0.939) | 0.333 (2/6; 95% CI 0.097–0.700) | 0.443 | 99.38% (415,000 / 417,580) | 94.87% (250,000 / 263,523.59) | n/a (not a probability) |
+| v1 rules only, synthetic test window (B) | 1600 | 1.125% (18/1600) | 3.1875% (51/1600) | 0.353 (18/51; 95% CI 0.236–0.490) | 1.000 (18/18; 95% CI 0.824–1.000) | 0.447 | n/a (not reported) | n/a (not reported) | n/a (not a probability) |
+| v1 logistic model, synthetic test window (B) | 1600 | 1.125% (18/1600) | 1.125% (18/1600) | 1.000 (18/18; 95% CI 0.824–1.000) | 1.000 (18/18; 95% CI 0.824–1.000) | 1.000 | n/a (not reported) | n/a (not reported) | ECE 0.0004 |
 
 Reproduce: **(A)** `make replay-fixture`, which sends 26 hand-built rows through the real
 `/v2/score` app (REVIEW and BLOCK count as flagged) and compares it with
@@ -93,12 +93,15 @@ payment by its amount ([value-weighted outcomes](docs/paysim-preauth-replay.md#v
 v2 catches half the frauds by count but 99.6% of the fraud value, and the baseline's single
 false alarm is a 250,000 payment, so it holds up 94.9% of legitimate value. **(B)** `make train-synthetic`, which trains
 on generated data and tests on a later window after a 24-step embargo (flagged = score ≥ 0.5).
+Precision and recall carry 95% [Wilson score intervals](#confidence-intervals) from the same
+counts (`confidence_95` in both reports).
 
 **Limitations.** All data here is synthetic, so none of this is evidence of production
 performance. The generated data is almost perfectly separable, which is why the model looks
 perfect: (B) proves the pipeline runs, not that the model is good. The fixture is built to
 hit every code path (including fraud the amount rule cannot see), so v2 beating the baseline
-there is by construction, and 26 rows support no performance claim. A and B use different data and
+there is by construction, and 26 rows support no performance claim: the intervals show it, since
+v2's and the baseline's precision intervals overlap almost entirely. A and B use different data and
 must not be ranked against each other. Rule scores are heuristic points, not calibrated
 probabilities.
 
@@ -601,6 +604,26 @@ flagged, confusion matrix). A metric whose denominator is zero is `null`, never 
 that flags nothing has undefined precision, not 0% precision. It also writes `models/baseline.metrics.json`
 with the split boundaries and the leakage report.
 
+### Confidence intervals
+
+A precision of 1.000 from 18 alerts and one from 18,000 are different findings. Every report
+built on the shared evaluation contract (training metrics for model and rules-only, the
+replay report overall and per transaction type, and its amount baseline) carries
+`confidence_95`: a 95% [Wilson score interval](https://en.wikipedia.org/wiki/Binomial_proportion_confidence_interval#Wilson_score_interval)
+`[lower, upper]` for prevalence, review rate, precision and recall, worked out from the
+same counts as the rate.
+
+```json
+"precision": 0.75,
+"confidence_95": {"method": "wilson", "precision": [0.300642, 0.954413], ...}
+```
+
+Wilson rather than the textbook normal interval because fraud rates sit at the edges: at
+18/18 the normal interval is exactly `[1, 1]`, while Wilson says `[0.824, 1]`. An interval
+is `null` exactly when its rate is (nothing flagged, no fraud). Each treats its denominator
+as fixed and rows as independent, which payments from one account are not, so it is a floor
+on the uncertainty, not a guarantee (`fraud_engine.evaluation.wilson_interval`).
+
 ### Probability calibration (Brier, reliability bins)
 
 Ranking metrics don't say whether a score of 0.7 means "70% fraud". Both models are fit
@@ -999,6 +1022,7 @@ either as a usage error (exit status 2). Blank values mean the default.
   - [x] Explicit transport-failure semantics for the replay: bounded retries with backoff on `429`/`502`/`503`/`504`, connection errors and timeouts, resending the identical payload so idempotency absorbs a lost-after-commit response; other errors and exhausted retries fail closed with no report (`--max-attempts`, `--retry-backoff`, `--timeout`, `manifest.replay.retry`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 3)
   - [x] Value-weighted outcomes in the replay report: fraud value flagged / missed (`value_recall`) and legitimate value held up (`legitimate_value_flag_rate`, the customer-friction cost) with payment counts, overall, per transaction type and for the baseline; exact decimal sums (`value_report`, `value`)
   - [x] Decision-time baseline comparison in the replay report: one fixed amount rule on the same payments, counts of fraud and legitimate payments flagged by both / either / neither policy, and tie-aware average precision overall and per transaction type (`--baseline-amount`, `baseline_comparison`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), baseline slice)
+- [x] Uncertainty beside every rate: 95% Wilson score intervals for prevalence, review rate, precision and recall in training metrics and the replay report (policy, baseline, per type), `null` exactly when the rate is (`confidence_95`, `wilson_interval`; the uncertainty part of [#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96)'s report spec, which needs no dataset)
 - [ ] Full-dataset PaySim benchmark of the v2 pre-authorisation policy ([#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96); needs the Kaggle download, which CI and the daily runs do not have)
   - [x] Dataset provenance pin: the data-quality audit hashes the exact bytes it parses in the same pass and records `dataset.sha256` / `size_bytes` (same convention as the replay manifest); `--expect-sha256` / `--expect-size` (`make audit-paysim PAYSIM_SHA256=…`) fail closed with exit 2 on a different download, a truncated file or an edited copy, reported as the wrong file rather than as its first odd row (`DatasetProvenanceError`)
 - [x] Overflow-safe numerics: features saturate at `±float max` so schema-valid near-max amounts/balances (or a velocity window summing past it) can't make an account or destination return `500`; artifacts that can overflow the log-odds are rejected at load, runtime overflow fails closed
