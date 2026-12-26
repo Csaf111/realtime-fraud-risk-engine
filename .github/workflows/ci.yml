@@ -137,6 +137,10 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Smoke test (rules-only)
+        env:
+          # Built with GIT_SHA=github.sha: /ready must report exactly that revision.
+          FRE_SMOKE_EXPECTED_REVISION: ${{ github.sha }}
+          FRE_SMOKE_REVISION_TIMEOUT_S: "60"
         run: |
           docker run -d --name fre -p 8000:8000 realtime-fraud-risk-engine:ci
           ./scripts/smoke_test.sh http://localhost:8000

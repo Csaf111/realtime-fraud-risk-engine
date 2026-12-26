@@ -130,8 +130,17 @@ byte-identical to the golden; outages longer than the policy and `409` conflicts
 - `artifacts/preauth-replay-report.json`: overall decision counts, fraud prevalence, review rate,
   precision, recall and confusion matrix, plus the same metrics grouped independently by
   transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`), average precision
-  overall and per type, value-weighted outcomes overall and per type, the baseline comparison
+  overall and per type, value-weighted outcomes overall and per type, [decision-tier
+  outcomes](#decision-tiers), the baseline comparison
   and the run manifest described below.
+- Every block with counts and rates (overall, each transaction type, and the baseline) also has
+  `confidence_95`: 95% Wilson score intervals `[lower, upper]` for `fraud_prevalence`,
+  `review_rate`, `precision` and `recall`, each `null` exactly when its rate is. On the
+  fixture, v2 precision 0.750 (3/4) has the interval `[0.301, 0.954]` and the baseline's
+  0.667 (2/3) has `[0.208, 0.939]`: almost the same range, which is the honest reading of
+  26 rows. The intervals assume independent rows and a fixed denominator, so on real data
+  with repeat accounts they understate the uncertainty
+  ([README](../README.md#confidence-intervals)).
 
 ## Baseline comparison
 
@@ -208,6 +217,36 @@ catches half the frauds by count (3/6) yet 99.6% of the value. The baseline's on
 alarm is the largest legitimate payment, so by value it holds up almost everything
 legitimate, which payment counts (1/20 for each policy) hide. As with the counts, this is
 what the hand-built fixture was shaped to show, not a performance claim.
+
+## Decision tiers
+
+Every metric above counts `REVIEW` and `BLOCK` alike as "flagged" (so the report's
+`review_rate` is really the flag rate). For a fraud team they are different costs: a
+`BLOCK` declines the customer at once, a `REVIEW` puts the payment in an analyst queue.
+`by_decision` (`fraud_engine.evaluation.decision_tier_report`) reports each tier on its own:
+
+| Field | Meaning |
+|---|---|
+| `payments`, `share` | Payments given this decision, and their share of all payments (for `BLOCK`, the hard-decline rate) |
+| `fraud_count`, `legitimate_count` | Fraud and legitimate payments in the tier |
+| `fraud_rate` | `fraud_count / payments`: the tier's precision for `REVIEW` and `BLOCK`, the share of approvals that were fraud (false omission rate) for `APPROVE`; `null` for an unused tier |
+| `fraud_value`, `legitimate_value` | Summed `amount` of each, exact decimal sums as in `value` |
+| `confidence_95` | Wilson intervals for `share` and `fraud_rate`, `null` exactly when the rate is |
+
+All three tiers are always present, so a run that never blocks still shows `BLOCK` with
+`payments: 0`. `REVIEW` plus `BLOCK` reconciles exactly with the confusion matrix and the
+`value` object (a test checks this). On the committed fixture:
+
+| Tier | Payments | Fraud in tier | Fraud value | Legitimate value |
+|---|---|---|---|---|
+| `BLOCK` | 1 (3.85%) | 1/1 | 1,025 | 0 |
+| `REVIEW` | 3 (11.54%) | 2/3 | 415,000 | 3,000 |
+| `APPROVE` | 22 (84.62%) | 3/22 | 1,555 | 260,523.59 |
+
+The single block is a 1,025 fraud caught by the balance and velocity rules (P003, P004,
+P006); the two high-value frauds land in review, so on this fixture analysts, not the hard
+decline, stand between the policy and almost all the fraud value. With 1 blocked payment the `BLOCK` precision interval is
+`[0.207, 1.0]`: the tier is exercised, not measured.
 
 ## Run manifest
 

@@ -11,7 +11,8 @@ name: CD
 #   - no webhook                      -> outcome "publish-only" (warning + summary), or a
 #                                        failure when the environment sets DEPLOY_REQUIRED=true
 #   - webhook without APP_URL         -> fails before deploying (it could not be health-checked)
-#   - webhook + APP_URL               -> outcome "deployed", then the smoke test MUST pass
+#   - webhook + APP_URL               -> outcome "deployed", then the smoke test MUST pass,
+#                                        and only once /ready reports this commit's revision
 # See docs/cicd.md for the configuration checklist.
 on:
   push:
@@ -119,10 +120,15 @@ jobs:
         env:
           # Set the SMOKE_API_KEY secret on the environment once it runs with FRE_API_KEYS.
           FRE_SMOKE_API_KEY: ${{ secrets.SMOKE_API_KEY }}
+          # The image bakes this commit into FRE_REVISION (build arg GIT_SHA above), so the
+          # smoke test waits until /ready reports it: an async rollout still serving the
+          # previous revision fails the deploy instead of passing on the old service.
+          FRE_SMOKE_EXPECTED_REVISION: ${{ github.sha }}
+          FRE_SMOKE_REVISION_TIMEOUT_S: ${{ vars.ROLLOUT_TIMEOUT_S || '300' }}
         run: ./scripts/smoke_test.sh "${APP_URL}"
       - name: Deployment summary
         if: steps.deploy.outputs.outcome == 'deployed'
-        run: echo "Post-deploy smoke test passed against the configured APP_URL." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Post-deploy smoke test passed against the configured APP_URL, serving revision \`${GITHUB_SHA}\`." >> "$GITHUB_STEP_SUMMARY"
 
   release:
     name: GitHub release

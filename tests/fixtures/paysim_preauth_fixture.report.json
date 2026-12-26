@@ -11,6 +11,25 @@
     "false_negative": 3,
     "true_negative": 19
   },
+  "confidence_95": {
+    "method": "wilson",
+    "fraud_prevalence": [
+      0.110338,
+      0.420516
+    ],
+    "review_rate": [
+      0.0615,
+      0.335312
+    ],
+    "precision": [
+      0.300642,
+      0.954413
+    ],
+    "recall": [
+      0.187616,
+      0.812384
+    ]
+  },
   "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
   "average_precision": 0.6024496336996337,
   "value": {
@@ -31,6 +50,68 @@
     "BLOCK": 1,
     "REVIEW": 3
   },
+  "by_decision": {
+    "APPROVE": {
+      "payments": 22,
+      "share": 0.8461538461538461,
+      "fraud_count": 3,
+      "legitimate_count": 19,
+      "fraud_rate": 0.13636363636363635,
+      "fraud_value": 1555.0,
+      "legitimate_value": 260523.59,
+      "confidence_95": {
+        "method": "wilson",
+        "share": [
+          0.664688,
+          0.9385
+        ],
+        "fraud_rate": [
+          0.04749,
+          0.33335
+        ]
+      }
+    },
+    "REVIEW": {
+      "payments": 3,
+      "share": 0.11538461538461539,
+      "fraud_count": 2,
+      "legitimate_count": 1,
+      "fraud_rate": 0.6666666666666666,
+      "fraud_value": 415000.0,
+      "legitimate_value": 3000.0,
+      "confidence_95": {
+        "method": "wilson",
+        "share": [
+          0.040032,
+          0.289759
+        ],
+        "fraud_rate": [
+          0.20766,
+          0.938508
+        ]
+      }
+    },
+    "BLOCK": {
+      "payments": 1,
+      "share": 0.038461538461538464,
+      "fraud_count": 1,
+      "legitimate_count": 0,
+      "fraud_rate": 1.0,
+      "fraud_value": 1025.0,
+      "legitimate_value": 0.0,
+      "confidence_95": {
+        "method": "wilson",
+        "share": [
+          0.006822,
+          0.188928
+        ],
+        "fraud_rate": [
+          0.206549,
+          1.0
+        ]
+      }
+    }
+  },
   "by_transaction_type": {
     "CASH_IN": {
       "transactions": 2,
@@ -44,6 +125,19 @@
         "false_positive": 0,
         "false_negative": 0,
         "true_negative": 2
+      },
+      "confidence_95": {
+        "method": "wilson",
+        "fraud_prevalence": [
+          0.0,
+          0.65762
+        ],
+        "review_rate": [
+          0.0,
+          0.65762
+        ],
+        "precision": null,
+        "recall": null
       },
       "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
       "average_precision": null,
@@ -74,6 +168,25 @@
         "false_negative": 1,
         "true_negative": 4
       },
+      "confidence_95": {
+        "method": "wilson",
+        "fraud_prevalence": [
+          0.096771,
+          0.700007
+        ],
+        "review_rate": [
+          0.030053,
+          0.563503
+        ],
+        "precision": [
+          0.206549,
+          1.0
+        ],
+        "recall": [
+          0.094531,
+          0.905469
+        ]
+      },
       "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
       "average_precision": 0.8333333333333333,
       "value": {
@@ -102,6 +215,19 @@
         "false_positive": 0,
         "false_negative": 0,
         "true_negative": 2
+      },
+      "confidence_95": {
+        "method": "wilson",
+        "fraud_prevalence": [
+          0.0,
+          0.65762
+        ],
+        "review_rate": [
+          0.0,
+          0.65762
+        ],
+        "precision": null,
+        "recall": null
       },
       "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
       "average_precision": null,
@@ -132,6 +258,22 @@
         "false_negative": 1,
         "true_negative": 5
       },
+      "confidence_95": {
+        "method": "wilson",
+        "fraud_prevalence": [
+          0.030053,
+          0.563503
+        ],
+        "review_rate": [
+          0.0,
+          0.390334
+        ],
+        "precision": null,
+        "recall": [
+          0.0,
+          0.793451
+        ]
+      },
       "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
       "average_precision": 0.16666666666666666,
       "value": {
@@ -160,6 +302,25 @@
         "false_positive": 1,
         "false_negative": 1,
         "true_negative": 6
+      },
+      "confidence_95": {
+        "method": "wilson",
+        "fraud_prevalence": [
+          0.107791,
+          0.603222
+        ],
+        "review_rate": [
+          0.107791,
+          0.603222
+        ],
+        "precision": [
+          0.20766,
+          0.938508
+        ],
+        "recall": [
+          0.20766,
+          0.938508
+        ]
       },
       "note": "REVIEW and BLOCK count as flagged; these are heuristic-policy metrics, not calibrated probabilities.",
       "average_precision": 0.6555555555555556,
@@ -198,6 +359,25 @@
         "false_positive": 1,
         "false_negative": 4,
         "true_negative": 19
+      },
+      "confidence_95": {
+        "method": "wilson",
+        "fraud_prevalence": [
+          0.110338,
+          0.420516
+        ],
+        "review_rate": [
+          0.040032,
+          0.289759
+        ],
+        "precision": [
+          0.20766,
+          0.938508
+        ],
+        "recall": [
+          0.096771,
+          0.700007
+        ]
       },
       "value": {
         "fraud_count": 6,

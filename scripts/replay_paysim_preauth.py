@@ -32,7 +32,7 @@ from fraud_engine.baseline import (
     compare_with_baseline,
     ranking_quality,
 )
-from fraud_engine.evaluation import outcome_report, value_report
+from fraud_engine.evaluation import decision_tier_report, outcome_report, value_report
 
 MANIFEST_SCHEMA_VERSION = 1
 REQUIRED = {"step", "type", "amount", "nameOrig", "oldbalanceOrg", "nameDest", "isFraud"}
@@ -479,6 +479,7 @@ def run(
     labels_by_type: dict[str, list[tuple[int, int]]] = defaultdict(list)
     scores: list[float] = []
     amounts: list[float] = []
+    decisions: list[str] = []
     rows_by_type: dict[str, list[int]] = defaultdict(list)
     previous_step = -1
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -518,6 +519,7 @@ def run(
             labels_and_flags.append((label, flagged))
             scores.append(result.get("risk_score"))  # missing: average precision rejects it
             amounts.append(payload["amount"])
+            decisions.append(decision)
             labels_by_type[payload["type"]].append((label, flagged))
             counts[decision] += 1
             if result.get("model_version") is not None:
@@ -545,6 +547,10 @@ def run(
         for (label, flagged), amount in zip(labels_and_flags, amounts, strict=True)
     )
     report["decisions"] = dict(sorted(counts.items()))
+    report["by_decision"] = decision_tier_report(
+        (label, decision, amount)
+        for label, decision, amount in zip(labels, decisions, amounts, strict=True)
+    )
     report["by_transaction_type"] = evaluate_by_type(labels_by_type)
     for txn_type, rows in rows_by_type.items():
         report["by_transaction_type"][txn_type]["average_precision"] = ranking_quality(
