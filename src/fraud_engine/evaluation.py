@@ -152,6 +152,62 @@ def _interval(successes: int, trials: int) -> list[float] | None:
     return None if bounds is None else list(bounds)
 
 
+#: Decisions in escalating order; a tier report always lists all three.
+DECISION_TIERS = ("APPROVE", "REVIEW", "BLOCK")
+
+
+def decision_tier_report(outcomes: Iterable[tuple[int, str, float]]) -> dict[str, Any]:
+    """What happened inside each decision tier for ``(is_fraud, decision, amount)`` triples.
+
+    ``outcome_report`` treats ``REVIEW`` and ``BLOCK`` alike as "flagged", which hides the
+    split that matters most to a fraud team: a ``BLOCK`` declines the customer outright,
+    while a ``REVIEW`` only queues the payment for an analyst. This reports each tier on
+    its own:
+
+    * ``payments`` and ``share`` (of all payments): how often the tier is used. The
+      ``BLOCK`` share is the hard-decline rate; the ``REVIEW`` share is analyst workload.
+    * ``fraud_count``, ``legitimate_count`` and ``fraud_rate`` (fraud share of the
+      tier's payments). For ``BLOCK`` and ``REVIEW`` that is the tier's precision; for
+      ``APPROVE`` it is the share of approvals that were fraud (the false omission rate).
+    * ``fraud_value`` and ``legitimate_value``: the money that went through the tier,
+      exact decimal sums as in :func:`value_report`.
+
+    Every tier is present even when unused, so a report always has the same shape: an
+    empty tier has ``payments`` 0 and ``fraud_rate`` ``None``, and ``share`` is ``None``
+    only when there are no payments at all. ``confidence_95`` gives Wilson intervals for
+    ``share`` and ``fraud_rate``, ``None`` exactly when the rate is.
+    """
+    counts = {tier: [0, 0] for tier in DECISION_TIERS}  # [fraud, legitimate]
+    values = {tier: [Decimal(0), Decimal(0)] for tier in DECISION_TIERS}
+    for label, decision, amount in outcomes:
+        tier = str(decision).upper()
+        if tier not in counts:
+            raise ValueError(f"unknown decision {decision!r}; expected one of {DECISION_TIERS}")
+        side = 0 if label else 1
+        counts[tier][side] += 1
+        values[tier][side] += _money(amount)
+    total = sum(fraud + legit for fraud, legit in counts.values())
+    report: dict[str, Any] = {}
+    for tier in DECISION_TIERS:
+        fraud, legit = counts[tier]
+        payments = fraud + legit
+        report[tier] = {
+            "payments": payments,
+            "share": ratio(payments, total),
+            "fraud_count": fraud,
+            "legitimate_count": legit,
+            "fraud_rate": ratio(fraud, payments),
+            "fraud_value": float(values[tier][0]),
+            "legitimate_value": float(values[tier][1]),
+            "confidence_95": {
+                "method": "wilson",
+                "share": _interval(payments, total),
+                "fraud_rate": _interval(fraud, payments),
+            },
+        }
+    return report
+
+
 def outcome_report(outcomes: Iterable[tuple[int, int]]) -> dict[str, Any]:
     """Counts and rates for ``(is_fraud, is_flagged)`` pairs.
 

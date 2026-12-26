@@ -50,6 +50,68 @@
     "BLOCK": 1,
     "REVIEW": 3
   },
+  "by_decision": {
+    "APPROVE": {
+      "payments": 22,
+      "share": 0.8461538461538461,
+      "fraud_count": 3,
+      "legitimate_count": 19,
+      "fraud_rate": 0.13636363636363635,
+      "fraud_value": 1555.0,
+      "legitimate_value": 260523.59,
+      "confidence_95": {
+        "method": "wilson",
+        "share": [
+          0.664688,
+          0.9385
+        ],
+        "fraud_rate": [
+          0.04749,
+          0.33335
+        ]
+      }
+    },
+    "REVIEW": {
+      "payments": 3,
+      "share": 0.11538461538461539,
+      "fraud_count": 2,
+      "legitimate_count": 1,
+      "fraud_rate": 0.6666666666666666,
+      "fraud_value": 415000.0,
+      "legitimate_value": 3000.0,
+      "confidence_95": {
+        "method": "wilson",
+        "share": [
+          0.040032,
+          0.289759
+        ],
+        "fraud_rate": [
+          0.20766,
+          0.938508
+        ]
+      }
+    },
+    "BLOCK": {
+      "payments": 1,
+      "share": 0.038461538461538464,
+      "fraud_count": 1,
+      "legitimate_count": 0,
+      "fraud_rate": 1.0,
+      "fraud_value": 1025.0,
+      "legitimate_value": 0.0,
+      "confidence_95": {
+        "method": "wilson",
+        "share": [
+          0.006822,
+          0.188928
+        ],
+        "fraud_rate": [
+          0.206549,
+          1.0
+        ]
+      }
+    }
+  },
   "by_transaction_type": {
     "CASH_IN": {
       "transactions": 2,
