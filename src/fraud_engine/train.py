@@ -41,7 +41,7 @@ from sklearn.utils.class_weight import compute_sample_weight
 from .artifacts import ScoringModel, sha256_file
 from .calibration import calibration_report, summary_line
 from .drift import ScoreReference
-from .evaluation import outcome_report
+from .evaluation import outcome_report, value_report
 from .feature_drift import FeatureReference
 from .features import FEATURE_NAMES
 from .feedback import dedupe_feedback, read_feedback
@@ -64,19 +64,52 @@ EXPORT_PARITY_TOL = 1e-9
 EXPORT_PARITY_ROWS = 1000
 
 
-def _metrics(y: np.ndarray, p: np.ndarray, threshold: float) -> dict[str, Any]:
+def _metrics(
+    y: np.ndarray,
+    p: np.ndarray,
+    threshold: float,
+    amounts: np.ndarray | None = None,
+    types: np.ndarray | None = None,
+) -> dict[str, Any]:
     """Ranking metrics plus counts and rates at ``threshold``; undefined metrics are ``None``.
 
     ROC-AUC needs both classes and PR-AUC (average precision) needs at least one fraud.
     scikit-learn answers those cases with ``NaN`` (not valid JSON) and ``0.0``.
+
+    With ``amounts`` the report adds ``value`` (fraud value flagged and legitimate value
+    held up, :func:`~fraud_engine.evaluation.value_report`), and with ``types`` it adds
+    ``by_transaction_type``: the same metrics inside each type, so the training report
+    has the shape the PaySim replay report already has. Evaluation only: both arrays are
+    read after scoring, never as features.
     """
+    y = np.asarray(y)
+    p = np.asarray(p, dtype=float)
+    flagged = p >= threshold
     positives = int(np.sum(y == 1))
-    return {
+    report: dict[str, Any] = {
         "roc_auc": float(roc_auc_score(y, p)) if 0 < positives < len(y) else None,
         "pr_auc": float(average_precision_score(y, p)) if positives else None,
         "threshold": threshold,
-        **outcome_report(zip(y.tolist(), (p >= threshold).tolist(), strict=True)),
+        **outcome_report(zip(y.tolist(), flagged.tolist(), strict=True)),
     }
+    if amounts is not None:
+        amounts = np.asarray(amounts, dtype=float)
+        if len(amounts) != len(y):
+            raise ValueError("amounts must have one entry per scored transaction")
+        report["value"] = value_report(
+            zip(y.tolist(), flagged.tolist(), amounts.tolist(), strict=True)
+        )
+    if types is not None:
+        types = np.asarray(types).astype(str)
+        if len(types) != len(y):
+            raise ValueError("types must have one entry per scored transaction")
+        by_type: dict[str, Any] = {}
+        for txn_type in sorted(set(types.tolist())):
+            mask = types == txn_type
+            sliced_amounts = None if amounts is None else amounts[mask]
+            by_type[txn_type] = _metrics(y[mask], p[mask], threshold, amounts=sliced_amounts)
+        report["by_transaction_type"] = by_type
+    return report
 
 
 def _served_scores(
@@ -284,6 +317,9 @@ def train(
     X_te = test_df[feature_cols].to_numpy(dtype=float)
     y_tr = train_df[LABEL].to_numpy()
     y_te = test_df[LABEL].to_numpy()
+    # Evaluation-only columns, read after scoring for value and per-type outcomes.
+    amounts_te = test_df["amount"].to_numpy(dtype=float)
+    types_te = test_df["type"].to_numpy()
 
     version = version or datetime.now(UTC).strftime("%Y%m%d%H%M%S")
     model, p_te, hyperparams = _fit_model(
@@ -301,8 +337,10 @@ def train(
     )
 
     metrics = {
-        "model": _metrics(y_te, p_te, 0.5),
-        "rules_only_baseline": _metrics(y_te, test_df["rules_score"].to_numpy(), 0.5),
+        "model": _metrics(y_te, p_te, 0.5, amounts_te, types_te),
+        "rules_only_baseline": _metrics(
+            y_te, test_df["rules_score"].to_numpy(), 0.5, amounts_te, types_te
+        ),
         # Rules points and the blend are heuristic scores, not probabilities: calibration is
         # reported for the model's own probabilities only.
         "calibration": calibration_report(y_te.tolist(), p_te.tolist()),
