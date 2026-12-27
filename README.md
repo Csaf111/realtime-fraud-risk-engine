@@ -83,8 +83,8 @@ More detail: [architecture](docs/architecture.md) ·
 |---|---|---|---|---|---|---|---|---|---|
 | v2 rules, fixture replay (A) | 26 | 23.08% (6/26) | 15.38% (4/26) | 0.750 (3/4; 95% CI 0.301–0.954) | 0.500 (3/6; 95% CI 0.188–0.812) | 0.602 | 99.63% (416,025 / 417,580) | 1.14% (3,000 / 263,523.59) | n/a (not a probability) |
 | Baseline: amount ≥ 200,000, same fixture (A) | 26 | 23.08% (6/26) | 11.54% (3/26) | 0.667 (2/3; 95% CI 0.208–0.939) | 0.333 (2/6; 95% CI 0.097–0.700) | 0.443 | 99.38% (415,000 / 417,580) | 94.87% (250,000 / 263,523.59) | n/a (not a probability) |
-| v1 rules only, synthetic test window (B) | 1600 | 1.125% (18/1600) | 3.1875% (51/1600) | 0.353 (18/51; 95% CI 0.236–0.490) | 1.000 (18/18; 95% CI 0.824–1.000) | 0.447 | n/a (not reported) | n/a (not reported) | n/a (not a probability) |
-| v1 logistic model, synthetic test window (B) | 1600 | 1.125% (18/1600) | 1.125% (18/1600) | 1.000 (18/18; 95% CI 0.824–1.000) | 1.000 (18/18; 95% CI 0.824–1.000) | 1.000 | n/a (not reported) | n/a (not reported) | ECE 0.0004 |
+| v1 rules only, synthetic test window (B) | 1600 | 1.125% (18/1600) | 3.1875% (51/1600) | 0.353 (18/51; 95% CI 0.236–0.490) | 1.000 (18/18; 95% CI 0.824–1.000) | 0.447 | 100.00% (7,388,258.86 / 7,388,258.86) | 5.38% (3,774,315.62 / 70,157,775.85) | n/a (not a probability) |
+| v1 logistic model, synthetic test window (B) | 1600 | 1.125% (18/1600) | 1.125% (18/1600) | 1.000 (18/18; 95% CI 0.824–1.000) | 1.000 (18/18; 95% CI 0.824–1.000) | 1.000 | 100.00% (7,388,258.86 / 7,388,258.86) | 0.00% (0 / 70,157,775.85) | ECE 0.0004 |
 
 Reproduce: **(A)** `make replay-fixture`, which sends 26 hand-built rows through the real
 `/v2/score` app (REVIEW and BLOCK count as flagged) and compares it with
@@ -92,7 +92,10 @@ Reproduce: **(A)** `make replay-fixture`, which sends 26 hand-built rows through
 payment by its amount ([value-weighted outcomes](docs/paysim-preauth-replay.md#value-weighted-outcomes)):
 v2 catches half the frauds by count but 99.6% of the fraud value, and the baseline's single
 false alarm is a 250,000 payment, so it holds up 94.9% of legitimate value. **(B)** `make train-synthetic`, which trains
-on generated data and tests on a later window after a 24-step embargo (flagged = score ≥ 0.5).
+on generated data and tests on a later window after a 24-step embargo (flagged = score ≥ 0.5);
+its value columns and [per-type split](#value-and-per-type-outcomes) come from the same
+`value` / `by_transaction_type` contract as the replay. All 18 test frauds are TRANSFER (12) or
+CASH_OUT (6); the rules' 33 false alarms are 27 CASH_OUT and 6 TRANSFER.
 Precision and recall carry 95% [Wilson score intervals](#confidence-intervals) from the same
 counts (`confidence_95` in both reports).
 
@@ -616,6 +619,24 @@ flagged, confusion matrix). A metric whose denominator is zero is `null`, never 
 that flags nothing has undefined precision, not 0% precision. It also writes `models/baseline.metrics.json`
 with the split boundaries and the leakage report.
 
+### Value and per-type outcomes
+
+Counts alone hide what a fraud team pays for: one missed 2M transfer outweighs fifty caught
+small payments. For both the model and the rules-only baseline, the training metrics JSON
+also carries the same two blocks the [replay report](docs/paysim-preauth-replay.md#value-weighted-outcomes) has:
+
+- `value`: fraud value flagged and missed (`value_recall`) and legitimate value held up
+  (`legitimate_value_flag_rate`), exact decimal sums with payment counts beside them;
+- `by_transaction_type`: every metric above (counts, rates, Wilson intervals, ROC-AUC,
+  PR-AUC, `value`) inside each transaction type, sorted by type name. A type with no fraud
+  (PaySim's CASH_IN, PAYMENT, DEBIT) has `recall`, `pr_auc` and `value_recall` `null`, not 0.
+
+The raw `amount` and `type` reach the evaluator as evaluation-only columns of the feature
+frame (`EVAL_COLUMNS`), read after scoring. The model still sees them only through
+`log_amount` and the `type_*` indicators, and `leakage_checks` refuses either raw column as
+a feature. `train --feedback` and the promotion gate have no raw transaction, so their
+reports keep the count-only shape.
+
 ### Confidence intervals
 
 A precision of 1.000 from 18 alerts and one from 18,000 are different findings. Every report
@@ -1035,6 +1056,7 @@ either as a usage error (exit status 2). Blank values mean the default.
   - [x] Value-weighted outcomes in the replay report: fraud value flagged / missed (`value_recall`) and legitimate value held up (`legitimate_value_flag_rate`, the customer-friction cost) with payment counts, overall, per transaction type and for the baseline; exact decimal sums (`value_report`, `value`)
   - [x] Decision-time baseline comparison in the replay report: one fixed amount rule on the same payments, counts of fraud and legitimate payments flagged by both / either / neither policy, and tie-aware average precision overall and per transaction type (`--baseline-amount`, `baseline_comparison`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), baseline slice)
 - [x] Decision-tier outcomes in the replay report: payments, share, fraud rate (precision for REVIEW / BLOCK, false omission rate for APPROVE) and fraud / legitimate value inside each of APPROVE, REVIEW and BLOCK, with Wilson intervals, so the hard-decline tier is no longer hidden inside "flagged" (`by_decision`, `decision_tier_report`)
+- [x] Value-weighted and per-transaction-type outcomes in the training report, matching the replay report's contract: fraud value flagged / legitimate value held up and every metric per type, for the model and the rules-only baseline; raw `amount` / `type` carried as evaluation-only frame columns that `leakage_checks` refuses as features (`value`, `by_transaction_type`, `EVAL_COLUMNS`)
 - [x] Uncertainty beside every rate: 95% Wilson score intervals for prevalence, review rate, precision and recall in training metrics and the replay report (policy, baseline, per type), `null` exactly when the rate is (`confidence_95`, `wilson_interval`; the uncertainty part of [#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96)'s report spec, which needs no dataset)
 - [ ] Full-dataset PaySim benchmark of the v2 pre-authorisation policy ([#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96); needs the Kaggle download, which CI and the daily runs do not have)
   - [x] Dataset provenance pin: the data-quality audit hashes the exact bytes it parses in the same pass and records `dataset.sha256` / `size_bytes` (same convention as the replay manifest); `--expect-sha256` / `--expect-size` (`make audit-paysim PAYSIM_SHA256=…`) fail closed with exit 2 on a different download, a truncated file or an edited copy, reported as the wrong file rather than as its first odd row (`DatasetProvenanceError`)

@@ -156,7 +156,7 @@ flowchart TD
     checks -- "ok, --model gbt" --> gbt["GradientBoostingClassifier<br/>balanced sample weights"]
     gbt --> parity{"export parity<br/>vs sklearn log-odds"}
     parity -- ok --> eval
-    fit --> eval["Evaluate on test<br/>model vs rules-only"]
+    fit --> eval["Evaluate on test<br/>model vs rules-only<br/>counts · value · per type"]
     eval --> art[("models/baseline.json<br/>+ metrics.json<br/>+ score_reference.json")]
     art -. "FRE_MODEL_PATH<br/>+ FRE_MODEL_SHA256 pin" .-> serve["API / container"]
 ```

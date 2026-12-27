@@ -44,6 +44,11 @@ LABEL = "isFraud"
 # Columns that must never reach the model.
 LEAKY_COLUMNS: tuple[str, ...] = ("isFlaggedFraud",)
 ID_COLUMNS: tuple[str, ...] = ("nameOrig", "nameDest")
+# Raw columns carried through the feature frame for evaluation only: the payment amount for
+# value-weighted outcomes and the transaction type for per-type outcomes. Both are known
+# before authorisation, but the model sees them only through FEATURE_NAMES (``log_amount``,
+# the ``type_*`` indicators), so ``leakage_checks`` refuses them as feature columns.
+EVAL_COLUMNS: tuple[str, ...] = ("amount", "type")
 VALID_TYPES = {"CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER"}
 
 _DTYPES = {
@@ -111,8 +116,10 @@ def sort_chronologically(df: pd.DataFrame) -> pd.DataFrame:
 def build_feature_frame(df: pd.DataFrame, window_steps: int = 24) -> pd.DataFrame:
     """Replay the stream in time order and compute point-in-time features.
 
-    Returns a frame with FEATURE_NAMES, ``rules_score``, ``step`` and the label.
-    The label column is copied through but is never read while computing features.
+    Returns a frame with FEATURE_NAMES, ``rules_score``, ``step``, the label and the
+    evaluation-only ``EVAL_COLUMNS`` (raw ``amount`` and ``type``). The label and the
+    evaluation columns are copied through after the features are computed and are never
+    read while computing them.
     """
     df = sort_chronologically(df.drop(columns=[c for c in LEAKY_COLUMNS if c in df.columns]))
     store = VelocityStore(window_steps)
@@ -145,6 +152,8 @@ def build_feature_frame(df: pd.DataFrame, window_steps: int = 24) -> pd.DataFram
     out["rules_score"] = rules_scores
     out["step"] = df["step"].to_numpy()
     out[LABEL] = df[LABEL].to_numpy()
+    out["amount"] = df["amount"].to_numpy(dtype=float)
+    out["type"] = df["type"].astype(str).to_numpy()
     return out
 
 
@@ -190,7 +199,7 @@ def leakage_checks(
     train: pd.DataFrame, test: pd.DataFrame, feature_cols: list[str], gap_steps: int
 ) -> dict[str, object]:
     """Fail loudly on leakage; return an informational report otherwise."""
-    forbidden = {LABEL, *LEAKY_COLUMNS, *ID_COLUMNS, "step"}
+    forbidden = {LABEL, *LEAKY_COLUMNS, *ID_COLUMNS, *EVAL_COLUMNS, "step"}
     bad = forbidden.intersection(feature_cols)
     if bad:
         raise LeakageError(f"Forbidden columns used as features: {sorted(bad)}")
