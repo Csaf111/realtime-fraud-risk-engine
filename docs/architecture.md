@@ -214,6 +214,10 @@ Shadow metrics measure disagreement, not correctness. Once delayed labels arrive
 `python -m fraud_engine.promote` replays the feedback log's unseen tail (after every
 model's training window + embargo) through the live and candidate artifacts and exits 0
 only if the candidate's PR-AUC and recall are within the configured tolerance of live.
+Exit 1 means FAIL or too little labelled evidence; exit 2 means the gate could not run (a
+missing, malformed or digest-mismatched artifact, a corrupt feedback log, a window
+overlapping training data) and is never read as a verdict. The report names both artifacts
+by the SHA-256 of the bytes scored (`--live-sha256` / `--candidate-sha256` pin them).
 Promotion itself (swapping `FRE_MODEL_PATH`) stays a manual, reviewed step.
 
 ## 5. CI/CD and branch promotion
