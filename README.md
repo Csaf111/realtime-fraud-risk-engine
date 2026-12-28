@@ -467,7 +467,7 @@ more labels have arrived, replay the feedback log through both artifacts and gat
 ```bash
 python -m fraud_engine.promote --live models/baseline.json --candidate models/candidate.json \
     --feedback data/feedback.jsonl --max-pr-auc-drop 0 --max-recall-drop 0 \
-    --report reports/promotion.json   # exit 0 = PASS, 1 = FAIL or too little evidence
+    --report reports/promotion.json   # exit 0 = PASS, 1 = FAIL or too little evidence, 2 = could not run
 ```
 
 Both models score the served feature vectors (no labels, ids, `step` or logged scores), and
@@ -476,6 +476,14 @@ agreement and fraud newly caught/missed. The evaluation window starts after the 
 window + embargo of any model trained with `--feedback` (read from its metadata); an
 `--after-step` inside it is a `LeakageError`. A window with fewer than `--min-positives`
 labelled frauds (or no legitimate rows) is refused, never passed.
+
+The exit code is the verdict, so a pipeline can tell "do not promote" from "the gate never
+ran": `1` is only ever FAIL or BLOCKED (too little evidence), while a missing, unreadable,
+malformed or digest-mismatched artifact, a missing or corrupt feedback log, a
+feedback-trained artifact without a recorded split, or a window overlapping training data
+exits `2` with one `error:` line and no traceback. Pin the reviewed artifacts with
+`--live-sha256` / `--candidate-sha256` (same digests as `FRE_MODEL_SHA256`); the report's
+`artifacts` block names both by the SHA-256 of the exact bytes that were scored.
 
 ### Request
 
@@ -871,7 +879,7 @@ make audit-contract   # nothing behind /v2 may name a post-event field or label
 | `test_outcomes.py` | Delayed-label join: matched/unknown/duplicate, bounded buffers, rolling precision/recall, `/v1/labels`, labels never change later scores |
 | `test_feedback.py` | Feedback log: record round-trip and contract validation, time-ordered deduped dataset without metadata, best-effort writes, logged vector equals the online features end to end |
 | `test_train_feedback.py` | Feedback retraining: deduped time-ordered frame without ids, temporal split + embargo + leakage checks, served score as baseline only, candidate loads as a shadow model, CLI guards |
-| `test_promote.py` | Promotion gate: default window equals the candidate's unseen test window, overlap with training data is a `LeakageError`, better candidate passes / worse fails with reasons, tolerances, labels never change scores, thin evidence refused, CLI exit codes + report |
+| `test_promote.py` | Promotion gate: default window equals the candidate's unseen test window, overlap with training data is a `LeakageError`, better candidate passes / worse fails with reasons, tolerances, labels never change scores, thin evidence refused (`InsufficientEvidenceError`), CLI exit codes + report; bad artifacts, logs and digest pins exit 2 without a traceback, never as a verdict; report names both artifacts by SHA-256 |
 | `test_feature_drift.py` | Quantile binning, feature reference round-trip and `FEATURE_NAMES` guard, monitor pinpoints the moved input, engine observer hook, `/metrics` export, label-independent reference from the training window |
 
 ## Docker
@@ -1039,6 +1047,7 @@ either as a usage error (exit status 2). Blank values mean the default.
   - [x] Capture: served features joined to delayed labels in a JSONL log (`FRE_FEEDBACK_LOG_PATH`, `read_feedback` / `feedback_dataset`)
   - [x] Retrain from the feedback log (`train --feedback`) and deploy the result as a shadow model (`FRE_SHADOW_MODEL_PATH`)
   - [x] Promotion gate: candidate vs live on the unseen, labelled tail of the feedback log (`python -m fraud_engine.promote`, exit code = verdict)
+    - [x] Fail-closed gate semantics: exit `1` only for FAIL / too little evidence (`InsufficientEvidenceError`); missing, malformed or digest-mismatched artifacts, a corrupt feedback log or an artifact without a recorded split exit `2` with one error line instead of a traceback read as a verdict; optional digest pins and the scored artifacts' SHA-256 in the report (`--live-sha256`, `--candidate-sha256`, `artifacts`)
 - [x] Fail-fast configuration: unparseable `FRE_*` values name the variable (`ConfigError`), `FRE_HIGH_AMOUNT_THRESHOLD` is range-checked at startup instead of failing every `/v2/score` request, and the stream CLI exits 2 with a usage error instead of a traceback
 - [x] Request body size limit enforced before JSON parsing (`FRE_MAX_BODY_BYTES`, `413` / `400`)
 - [x] Bounded in-memory velocity state: idle account keys evicted once outside the window, snapshot-exact (`fre_velocity_keys`, `fre_velocity_evicted_keys_total`)
