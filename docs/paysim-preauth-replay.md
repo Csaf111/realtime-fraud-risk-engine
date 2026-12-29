@@ -126,12 +126,13 @@ byte-identical to the golden; outages longer than the policy and `409` conflicts
 
 ## Outputs and interpretation
 
-- `artifacts/preauth-replay.jsonl`: one scored row per successful API response.
+- `artifacts/preauth-replay.jsonl`: one scored row per successful API response, including the
+  `rule_codes` that fired (in response order).
 - `artifacts/preauth-replay-report.json`: overall decision counts, fraud prevalence, review rate,
   precision, recall and confusion matrix, plus the same metrics grouped independently by
   transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`), average precision
   overall and per type, value-weighted outcomes overall and per type, [decision-tier
-  outcomes](#decision-tiers), the baseline comparison
+  outcomes](#decision-tiers), [per-rule attribution](#rule-attribution), the baseline comparison
   and the run manifest described below.
 - Every block with counts and rates (overall, each transaction type, and the baseline) also has
   `confidence_95`: 95% Wilson score intervals `[lower, upper]` for `fraud_prevalence`,
@@ -247,6 +248,46 @@ The single block is a 1,025 fraud caught by the balance and velocity rules (P003
 P006); the two high-value frauds land in review, so on this fixture analysts, not the hard
 decline, stand between the policy and almost all the fraud value. With 1 blocked payment the `BLOCK` precision interval is
 `[0.207, 1.0]`: the tier is exercised, not measured.
+
+## Rule attribution
+
+Fraud-operations teams tune a rules engine one rule at a time, so the report also asks of
+each rule: how often does it fire, how much of what it fires on is fraud, how much of all
+the fraud does it touch, and does it fire mostly on payments that are approved anyway?
+`by_rule` (`fraud_engine.evaluation.rule_attribution_report`) answers that per rule code,
+in the order of the rulebook pinned in the manifest, from the `rule_hits` in each
+`/v2/score` response:
+
+| Field | Meaning |
+|---|---|
+| `fired`, `fire_rate` | Payments the rule fired on, and their share of all payments |
+| `fraud_count`, `legitimate_count`, `fraud_rate` | Fraud and legitimate payments among its firings; `fraud_rate` is the rule's hit precision, `null` if it never fired |
+| `fraud_coverage` | Share of *all* fraud payments the rule fired on; `null` when there was no fraud |
+| `fraud_value`, `legitimate_value`, `fraud_value_coverage` | Summed `amount` of its firings, and their share of all fraud value (exact decimal sums as in `value`) |
+| `by_decision` | How many of its firings ended in `APPROVE`, `REVIEW` and `BLOCK` |
+| `confidence_95` | Wilson intervals for `fire_rate`, `fraud_rate` and `fraud_coverage`, `null` exactly when the rate is |
+
+Every rulebook rule is listed even if it never fired. The replay fails closed, with no
+report, if a response has a missing or malformed `rule_hits` list, names a rule twice, or
+fires a rule the pinned rulebook does not list (the served policy changed mid-run), and if
+the rulebook itself repeats a code. Rules add points, so firing is association, not cause:
+a rule present on a blocked payment did not necessarily decide it. On the committed
+fixture (`make replay-fixture`):
+
+| Rule | Fired | Fraud among firings | Fraud covered | Fraud value covered | APPROVE / REVIEW / BLOCK |
+|---|---|---|---|---|---|
+| P001 high-risk type | 16 (61.54%) | 0.312 (5/16; 95% CI 0.142–0.556) | 5/6 | 99.99% | 12 / 3 / 1 |
+| P002 high amount | 3 (11.54%) | 0.667 (2/3; 95% CI 0.208–0.939) | 2/6 | 99.38% | 1 / 2 / 0 |
+| P003 debit > balance | 2 (7.69%) | 0.500 (1/2; 95% CI 0.095–0.905) | 1/6 | 0.25% | 0 / 1 / 1 |
+| P004 ≥95% of balance | 5 (19.23%) | 0.600 (3/5; 95% CI 0.231–0.882) | 3/6 | 99.63% | 1 / 3 / 1 |
+| P005 origin velocity | 1 (3.85%) | 1.000 (1/1; 95% CI 0.207–1.000) | 1/6 | 0.12% | 1 / 0 / 0 |
+| P006 destination velocity | 1 (3.85%) | 1.000 (1/1; 95% CI 0.207–1.000) | 1/6 | 0.25% | 0 / 0 / 1 |
+
+P001 is the broadest rule (it fires on every TRANSFER / CASH_OUT) and 12 of its 16 firings
+end in APPROVE: on its own 15 points it only raises scores. P005's only firing is a fraud
+that is still approved (the fourth burst cash-out reaches 0.25), which is the kind of miss
+this view exists to surface. With 1 to 16 firings per rule, the intervals span most of
+`[0, 1]`: the fixture exercises every rule, it does not rank them.
 
 ## Run manifest
 

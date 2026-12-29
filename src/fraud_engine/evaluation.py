@@ -24,7 +24,7 @@ a model. Pure Python, so it is usable without numpy or scikit-learn.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Sequence
 from decimal import Decimal
 from fractions import Fraction
 from typing import Any
@@ -203,6 +203,88 @@ def decision_tier_report(outcomes: Iterable[tuple[int, str, float]]) -> dict[str
                 "method": "wilson",
                 "share": _interval(payments, total),
                 "fraud_rate": _interval(fraud, payments),
+            },
+        }
+    return report
+
+
+def rule_attribution_report(
+    outcomes: Iterable[tuple[int, str, float, Collection[str]]],
+    rule_codes: Sequence[str],
+) -> dict[str, Any]:
+    """Per-rule effectiveness for ``(is_fraud, decision, amount, fired_rule_codes)`` rows.
+
+    The question a fraud-operations team asks of every rule: how often does it fire, how
+    much of what it fires on is fraud, how much of all the fraud (by count and by value)
+    does it touch, and does it fire mostly on payments the policy approves anyway? Keyed by
+    rule code in ``rule_codes`` order (the served rulebook), each entry has:
+
+    * ``fired`` and ``fire_rate``: payments the rule fired on, and their share of all
+      payments.
+    * ``fraud_count``, ``legitimate_count`` and ``fraud_rate``: the fraud share of the
+      payments it fired on (the rule's hit precision).
+    * ``fraud_coverage``: the share of *all* fraud payments the rule fired on, ``None``
+      when there was no fraud. ``fraud_value_coverage`` is the same by amount.
+    * ``fraud_value`` and ``legitimate_value``: summed amounts of the payments it fired on,
+      exact decimal sums as in :func:`value_report`.
+    * ``by_decision``: how many of its firings ended in each of APPROVE, REVIEW and BLOCK.
+      A rule that fires mostly on approved payments adds points without changing outcomes.
+
+    Rules add points, so firing is association, not cause: a rule present on a blocked
+    payment did not necessarily decide it. Every rule in ``rule_codes`` is present even
+    if it never fired (``fired`` 0, ``fraud_rate`` ``None``); a code in a row that is not
+    in ``rule_codes``, or a duplicate code within one row, raises ``ValueError``.
+    ``confidence_95`` gives Wilson intervals for ``fire_rate``, ``fraud_rate`` and
+    ``fraud_coverage``, ``None`` exactly when the rate is.
+    """
+    order = list(rule_codes)
+    if len(set(order)) != len(order):
+        raise ValueError("rule_codes must be unique")
+    fired = {code: [0, 0] for code in order}  # [fraud, legitimate]
+    values = {code: [Decimal(0), Decimal(0)] for code in order}
+    tiers = {code: dict.fromkeys(DECISION_TIERS, 0) for code in order}
+    total = total_fraud = 0
+    total_fraud_value = Decimal(0)
+    for label, decision, amount, codes in outcomes:
+        tier = str(decision).upper()
+        if tier not in DECISION_TIERS:
+            raise ValueError(f"unknown decision {decision!r}; expected one of {DECISION_TIERS}")
+        money = _money(amount)
+        hits = list(codes)
+        if len(set(hits)) != len(hits):
+            raise ValueError(f"duplicate rule code in one payment: {sorted(hits)}")
+        unknown = set(hits) - fired.keys()
+        if unknown:
+            raise ValueError(f"rule code(s) not in the rulebook: {sorted(unknown)}")
+        total += 1
+        if label:
+            total_fraud += 1
+            total_fraud_value += money
+        side = 0 if label else 1
+        for code in hits:
+            fired[code][side] += 1
+            values[code][side] += money
+            tiers[code][tier] += 1
+    report: dict[str, Any] = {}
+    for code in order:
+        fraud, legit = fired[code]
+        count = fraud + legit
+        report[code] = {
+            "fired": count,
+            "fire_rate": ratio(count, total),
+            "fraud_count": fraud,
+            "legitimate_count": legit,
+            "fraud_rate": ratio(fraud, count),
+            "fraud_coverage": ratio(fraud, total_fraud),
+            "fraud_value": float(values[code][0]),
+            "legitimate_value": float(values[code][1]),
+            "fraud_value_coverage": _value_ratio(values[code][0], total_fraud_value),
+            "by_decision": tiers[code],
+            "confidence_95": {
+                "method": "wilson",
+                "fire_rate": _interval(count, total),
+                "fraud_rate": _interval(fraud, count),
+                "fraud_coverage": _interval(fraud, total_fraud),
             },
         }
     return report
