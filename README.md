@@ -110,6 +110,9 @@ counts (`confidence_95` in both reports).
 
 On the fixture the only hard decline is a 1,025 fraud, while both large frauds (415,000
 together) go to the review queue: blocking is not where the value is caught here.
+[Per rule](docs/paysim-preauth-replay.md#rule-attribution) (`by_rule`, same command A), the
+broad type rule P001 fires on 16 payments, 12 of them approved, and the origin-velocity rule
+P005 fires once, on a fraud that is still approved (5/6 and 1/6 of the frauds covered).
 
 **Limitations.** All data here is synthetic, so none of this is evidence of production
 performance. The generated data is almost perfectly separable, which is why the model looks
@@ -1065,6 +1068,7 @@ either as a usage error (exit status 2). Blank values mean the default.
   - [x] Value-weighted outcomes in the replay report: fraud value flagged / missed (`value_recall`) and legitimate value held up (`legitimate_value_flag_rate`, the customer-friction cost) with payment counts, overall, per transaction type and for the baseline; exact decimal sums (`value_report`, `value`)
   - [x] Decision-time baseline comparison in the replay report: one fixed amount rule on the same payments, counts of fraud and legitimate payments flagged by both / either / neither policy, and tie-aware average precision overall and per transaction type (`--baseline-amount`, `baseline_comparison`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), baseline slice)
 - [x] Decision-tier outcomes in the replay report: payments, share, fraud rate (precision for REVIEW / BLOCK, false omission rate for APPROVE) and fraud / legitimate value inside each of APPROVE, REVIEW and BLOCK, with Wilson intervals, so the hard-decline tier is no longer hidden inside "flagged" (`by_decision`, `decision_tier_report`)
+- [x] Per-rule attribution in the replay report: for each v2 rule, firings and fire rate, fraud among its firings (hit precision), share of all fraud and fraud value it touched, and its APPROVE / REVIEW / BLOCK split, with Wilson intervals; the replay fails closed on missing or malformed `rule_hits` or a rule outside the pinned rulebook, and the event log records each row's `rule_codes` (`by_rule`, `rule_attribution_report`)
 - [x] Value-weighted and per-transaction-type outcomes in the training report, matching the replay report's contract: fraud value flagged / legitimate value held up and every metric per type, for the model and the rules-only baseline; raw `amount` / `type` carried as evaluation-only frame columns that `leakage_checks` refuses as features (`value`, `by_transaction_type`, `EVAL_COLUMNS`)
 - [x] Uncertainty beside every rate: 95% Wilson score intervals for prevalence, review rate, precision and recall in training metrics and the replay report (policy, baseline, per type), `null` exactly when the rate is (`confidence_95`, `wilson_interval`; the uncertainty part of [#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96)'s report spec, which needs no dataset)
 - [ ] Full-dataset PaySim benchmark of the v2 pre-authorisation policy ([#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96); needs the Kaggle download, which CI and the daily runs do not have)

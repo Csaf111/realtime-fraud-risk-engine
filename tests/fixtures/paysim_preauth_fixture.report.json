@@ -112,6 +112,194 @@
       }
     }
   },
+  "by_rule": {
+    "P001": {
+      "fired": 16,
+      "fire_rate": 0.6153846153846154,
+      "fraud_count": 5,
+      "legitimate_count": 11,
+      "fraud_rate": 0.3125,
+      "fraud_coverage": 0.8333333333333334,
+      "fraud_value": 417525.0,
+      "legitimate_value": 261300.0,
+      "fraud_value_coverage": 0.9998682887111452,
+      "by_decision": {
+        "APPROVE": 12,
+        "REVIEW": 3,
+        "BLOCK": 1
+      },
+      "confidence_95": {
+        "method": "wilson",
+        "fire_rate": [
+          0.425349,
+          0.775714
+        ],
+        "fraud_rate": [
+          0.141646,
+          0.555956
+        ],
+        "fraud_coverage": [
+          0.436497,
+          0.969947
+        ]
+      }
+    },
+    "P002": {
+      "fired": 3,
+      "fire_rate": 0.11538461538461539,
+      "fraud_count": 2,
+      "legitimate_count": 1,
+      "fraud_rate": 0.6666666666666666,
+      "fraud_coverage": 0.3333333333333333,
+      "fraud_value": 415000.0,
+      "legitimate_value": 250000.0,
+      "fraud_value_coverage": 0.9938215431773553,
+      "by_decision": {
+        "APPROVE": 1,
+        "REVIEW": 2,
+        "BLOCK": 0
+      },
+      "confidence_95": {
+        "method": "wilson",
+        "fire_rate": [
+          0.040032,
+          0.289759
+        ],
+        "fraud_rate": [
+          0.20766,
+          0.938508
+        ],
+        "fraud_coverage": [
+          0.096771,
+          0.700007
+        ]
+      }
+    },
+    "P003": {
+      "fired": 2,
+      "fire_rate": 0.07692307692307693,
+      "fraud_count": 1,
+      "legitimate_count": 1,
+      "fraud_rate": 0.5,
+      "fraud_coverage": 0.16666666666666666,
+      "fraud_value": 1025.0,
+      "legitimate_value": 3000.0,
+      "fraud_value_coverage": 0.002454619474112745,
+      "by_decision": {
+        "APPROVE": 0,
+        "REVIEW": 1,
+        "BLOCK": 1
+      },
+      "confidence_95": {
+        "method": "wilson",
+        "fire_rate": [
+          0.021355,
+          0.241416
+        ],
+        "fraud_rate": [
+          0.094531,
+          0.905469
+        ],
+        "fraud_coverage": [
+          0.030053,
+          0.563503
+        ]
+      }
+    },
+    "P004": {
+      "fired": 5,
+      "fire_rate": 0.19230769230769232,
+      "fraud_count": 3,
+      "legitimate_count": 2,
+      "fraud_rate": 0.6,
+      "fraud_coverage": 0.5,
+      "fraud_value": 416025.0,
+      "legitimate_value": 5400.0,
+      "fraud_value_coverage": 0.996276162651468,
+      "by_decision": {
+        "APPROVE": 1,
+        "REVIEW": 3,
+        "BLOCK": 1
+      },
+      "confidence_95": {
+        "method": "wilson",
+        "fire_rate": [
+          0.085071,
+          0.378763
+        ],
+        "fraud_rate": [
+          0.230724,
+          0.882379
+        ],
+        "fraud_coverage": [
+          0.187616,
+          0.812384
+        ]
+      }
+    },
+    "P005": {
+      "fired": 1,
+      "fire_rate": 0.038461538461538464,
+      "fraud_count": 1,
+      "legitimate_count": 0,
+      "fraud_rate": 1.0,
+      "fraud_coverage": 0.16666666666666666,
+      "fraud_value": 500.0,
+      "legitimate_value": 0.0,
+      "fraud_value_coverage": 0.0011973753532257291,
+      "by_decision": {
+        "APPROVE": 1,
+        "REVIEW": 0,
+        "BLOCK": 0
+      },
+      "confidence_95": {
+        "method": "wilson",
+        "fire_rate": [
+          0.006822,
+          0.188928
+        ],
+        "fraud_rate": [
+          0.206549,
+          1.0
+        ],
+        "fraud_coverage": [
+          0.030053,
+          0.563503
+        ]
+      }
+    },
+    "P006": {
+      "fired": 1,
+      "fire_rate": 0.038461538461538464,
+      "fraud_count": 1,
+      "legitimate_count": 0,
+      "fraud_rate": 1.0,
+      "fraud_coverage": 0.16666666666666666,
+      "fraud_value": 1025.0,
+      "legitimate_value": 0.0,
+      "fraud_value_coverage": 0.002454619474112745,
+      "by_decision": {
+        "APPROVE": 0,
+        "REVIEW": 0,
+        "BLOCK": 1
+      },
+      "confidence_95": {
+        "method": "wilson",
+        "fire_rate": [
+          0.006822,
+          0.188928
+        ],
+        "fraud_rate": [
+          0.206549,
+          1.0
+        ],
+        "fraud_coverage": [
+          0.030053,
+          0.563503
+        ]
+      }
+    }
+  },
   "by_transaction_type": {
     "CASH_IN": {
       "transactions": 2,

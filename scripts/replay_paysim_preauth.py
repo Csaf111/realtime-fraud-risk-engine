@@ -32,7 +32,12 @@ from fraud_engine.baseline import (
     compare_with_baseline,
     ranking_quality,
 )
-from fraud_engine.evaluation import decision_tier_report, outcome_report, value_report
+from fraud_engine.evaluation import (
+    decision_tier_report,
+    outcome_report,
+    rule_attribution_report,
+    value_report,
+)
 
 MANIFEST_SCHEMA_VERSION = 1
 REQUIRED = {"step", "type", "amount", "nameOrig", "oldbalanceOrg", "nameDest", "isFraud"}
@@ -212,7 +217,29 @@ def check_score_response(body: Any) -> dict[str, Any]:
         raise RuntimeError("scoring API returned an invalid risk_score")
     if not isinstance(model_version, str) or not model_version.strip():
         raise RuntimeError("scoring API returned an invalid model_version")
+    rule_hit_codes(body)
     return body
+
+
+def rule_hit_codes(body: dict[str, Any]) -> list[str]:
+    """The rule codes a scoring response says fired, in response order.
+
+    ``rule_hits`` must be a list of objects, each with a non-empty string ``code``, and no
+    code twice: the per-rule section of the report (``by_rule``) is built from it, so a
+    missing or malformed list fails the run rather than reporting every rule as silent.
+    """
+    hits = body.get("rule_hits")
+    if not isinstance(hits, list):
+        raise RuntimeError("scoring API returned invalid rule_hits")
+    codes: list[str] = []
+    for hit in hits:
+        code = hit.get("code") if isinstance(hit, dict) else None
+        if not isinstance(code, str) or not code.strip():
+            raise RuntimeError("scoring API returned invalid rule_hits")
+        codes.append(code)
+    if len(set(codes)) != len(codes):
+        raise RuntimeError("scoring API returned a duplicate rule code")
+    return codes
 
 
 def get_rulebook(
@@ -236,11 +263,14 @@ def get_rulebook(
 
 
 def check_rulebook(body: Any) -> list[dict[str, Any]]:
-    """Fail closed unless the rulebook is a list of rules that each carry a code."""
+    """Fail closed unless the rulebook is a list of rules that each carry a unique code."""
     if not isinstance(body, list) or not all(
         isinstance(rule, dict) and "code" in rule for rule in body
     ):
         raise RuntimeError("rulebook endpoint returned an invalid response")
+    codes = [str(rule["code"]) for rule in body]
+    if len(set(codes)) != len(codes):
+        raise RuntimeError("rulebook endpoint returned a duplicate rule code")
     return body
 
 
@@ -472,6 +502,8 @@ def run(
     # Pin the rulebook before the first request: a replay against an unknown policy is
     # not auditable, so an unreachable or malformed /v2/rules fails the run.
     rulebook = service.get_rulebook() if service else get_rulebook(endpoint, api_key)
+    rule_order = [str(rule["code"]) for rule in rulebook]
+    known_rules = set(rule_order)
     model_versions: set[str] = set()
     first_step: int | None = None
     counts: Counter[str] = Counter()
@@ -480,6 +512,7 @@ def run(
     scores: list[float] = []
     amounts: list[float] = []
     decisions: list[str] = []
+    fired_rules: list[list[str]] = []
     rows_by_type: dict[str, list[int]] = defaultdict(list)
     previous_step = -1
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -515,6 +548,16 @@ def run(
             if decision not in {"APPROVE", "REVIEW", "BLOCK"}:
                 raise RuntimeError(f"unexpected decision {decision!r}")
             flagged = int(decision != "APPROVE")
+            codes = rule_hit_codes(result)
+            unknown = sorted(set(codes) - known_rules)
+            if unknown:
+                # The report attributes outcomes to the pinned rulebook; a rule it does not
+                # list means the served policy changed mid-run or the rulebook is stale.
+                raise RuntimeError(
+                    f"line {row_number}: scoring API fired rule(s) not in the pinned "
+                    f"rulebook: {', '.join(unknown)}"
+                )
+            fired_rules.append(codes)
             rows_by_type[payload["type"]].append(len(labels_and_flags))
             labels_and_flags.append((label, flagged))
             scores.append(result.get("risk_score"))  # missing: average precision rejects it
@@ -532,6 +575,7 @@ def run(
                         "transaction_id": payload["transaction_id"],
                         "decision": decision,
                         "risk_score": result.get("risk_score"),
+                        "rule_codes": codes,
                         "model_version": result.get("model_version"),
                         "is_fraud": label,
                     },
@@ -550,6 +594,9 @@ def run(
     report["by_decision"] = decision_tier_report(
         (label, decision, amount)
         for label, decision, amount in zip(labels, decisions, amounts, strict=True)
+    )
+    report["by_rule"] = rule_attribution_report(
+        zip(labels, decisions, amounts, fired_rules, strict=True), rule_order
     )
     report["by_transaction_type"] = evaluate_by_type(labels_by_type)
     for txn_type, rows in rows_by_type.items():
