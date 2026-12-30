@@ -18,7 +18,9 @@ The tool does **not** send `isFraud`, `isFlaggedFraud`, `newbalanceOrig`, or
 `newbalanceDest`. The `isFraud` outcome is read only after the scoring response and is
 used solely for offline evaluation. The replay fails closed if rows move backwards in
 `step`, required columns are absent, numeric values are invalid, or transaction types are
-unknown.
+unknown. Cells are parsed with the [data-quality gate's field grammar](paysim-data-quality-gate.md#field-grammar-shared-with-the-replay)
+(`fraud_engine.paysim_fields`), so the replay accepts exactly the `step`, money and `isFraud`
+spellings the gate accepts: `+5`, ` 5`, `1_000` or non-ASCII digits fail both.
 
 PaySim's `oldbalanceOrg` is a simulated pre-event balance. It is not a guarantee of
 freshness, reservation semantics, or authoritative ledger availability in a real payment
