@@ -16,12 +16,12 @@ import csv
 import hashlib
 import io
 import json
-import math
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from .artifacts import normalize_sha256
+from .paysim_fields import FieldFormatError, parse_binary, parse_money, parse_step
 
 REQUIRED = (
     "step",
@@ -147,10 +147,14 @@ def _scan(handle: io.TextIOWrapper) -> dict[str, Any]:
     for line, row in enumerate(reader, start=2):
         if "__extra__" in row or any(value is None for value in row.values()):
             raise ValueError(f"line {line}: malformed CSV record")
-        raw_step = row["step"]
-        if not raw_step.isascii() or not raw_step.isdecimal():
-            raise ValueError(f"line {line}: step must be a nonnegative integer")
-        step = int(raw_step)
+        try:
+            step = parse_step(row["step"])
+            for field in MONEY:
+                parse_money(row[field], field)
+            is_fraud = parse_binary(row["isFraud"], "isFraud")
+            is_flagged = parse_binary(row["isFlaggedFraud"], "isFlaggedFraud")
+        except FieldFormatError as exc:
+            raise ValueError(f"line {line}: invalid {exc.field}: {exc.reason}") from exc
         if step < previous_step:
             raise ValueError(f"line {line}: nonchronological step")
         if step != previous_step:
@@ -162,25 +166,15 @@ def _scan(handle: io.TextIOWrapper) -> dict[str, Any]:
             raise ValueError(f"line {line}: unknown transaction type")
         if not row["nameOrig"] or not row["nameDest"]:
             raise ValueError(f"line {line}: empty account identifier")
-        for field in MONEY:
-            try:
-                value = float(row[field])
-            except ValueError as exc:
-                raise ValueError(f"line {line}: invalid {field}") from exc
-            if not math.isfinite(value) or value < 0:
-                raise ValueError(f"line {line}: invalid {field}")
-        for field in ("isFraud", "isFlaggedFraud"):
-            if row[field] not in ("0", "1"):
-                raise ValueError(f"line {line}: invalid {field}")
         count += 1
-        fraud += int(row["isFraud"])
-        flagged += int(row["isFlaggedFraud"])
+        fraud += is_fraud
+        flagged += is_flagged
         by_type[row["type"]] += 1
-        if row["isFraud"] == "1":
+        if is_fraud:
             fraud_by_type[row["type"]] += 1
-        if row["isFlaggedFraud"] == "1":
+        if is_flagged:
             flagged_by_type[row["type"]] += 1
-            flagged_true_fraud += int(row["isFraud"])
+            flagged_true_fraud += is_fraud
     if count == 0:
         raise ValueError("empty dataset")
     return {

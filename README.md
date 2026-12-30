@@ -816,7 +816,7 @@ page is not listed here.
 **Data and leakage**
 
 - [PaySim dataset](docs/dataset-paysim.md): source, licence, schema and known artefacts
-- [Data-quality gate](docs/paysim-data-quality-gate.md): schema / row checks and the SHA-256 pin
+- [Data-quality gate](docs/paysim-data-quality-gate.md): schema / row checks, the field grammar shared with the replay, and the SHA-256 pin
 - [Leakage-safe preprocessing](docs/leakage-safe-preprocessing.md): every leakage path and the control for it
 
 **Evaluation**
@@ -993,6 +993,7 @@ either as a usage error (exit status 2). Blank values mean the default.
 │   ├── artifacts.py       Model artifact loader (dispatch on model_type)
 │   ├── stream.py          Streaming consumer (Kafka / JSONL), dead letters, rebalance hooks
 │   ├── paysim_audit.py    PaySim data-quality gate + SHA-256 / size pin
+│   ├── paysim_fields.py   One strict PaySim cell grammar for the gate and the replay
 │   ├── preprocessing.py   Leakage-safe PaySim pipeline + checks
 │   ├── train.py           Training CLI
 │   ├── evaluation.py      Shared offline metrics: counts + rates, undefined = null
@@ -1073,6 +1074,7 @@ either as a usage error (exit status 2). Blank values mean the default.
 - [x] Uncertainty beside every rate: 95% Wilson score intervals for prevalence, review rate, precision and recall in training metrics and the replay report (policy, baseline, per type), `null` exactly when the rate is (`confidence_95`, `wilson_interval`; the uncertainty part of [#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96)'s report spec, which needs no dataset)
 - [ ] Full-dataset PaySim benchmark of the v2 pre-authorisation policy ([#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96); needs the Kaggle download, which CI and the daily runs do not have)
   - [x] Dataset provenance pin: the data-quality audit hashes the exact bytes it parses in the same pass and records `dataset.sha256` / `size_bytes` (same convention as the replay manifest); `--expect-sha256` / `--expect-size` (`make audit-paysim PAYSIM_SHA256=…`) fail closed with exit 2 on a different download, a truncated file or an edited copy, reported as the wrong file rather than as its first odd row (`DatasetProvenanceError`)
+  - [x] One field grammar for the gate and the replay: `step`, money and label cells are parsed by one strict definition, so the gate and the replay accept and refuse exactly the same cells and every accepted cell reads as the same number in pandas (training); `1_000`, `+5`, ` 12` and non-ASCII digits, which `float()` / `int()` took, now fail at the gate instead of later in training or silently in the replay (`fraud_engine.paysim_fields`)
 - [x] Overflow-safe numerics: features saturate at `±float max` so schema-valid near-max amounts/balances (or a velocity window summing past it) can't make an account or destination return `500`; artifacts that can overflow the log-odds are rejected at load, runtime overflow fails closed
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)

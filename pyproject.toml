@@ -22,6 +22,9 @@ dependencies = [
   "fastapi>=0.110",
   "uvicorn[standard]>=0.29",
   "pydantic>=2.6",
+  # Already installed by Starlette; declared for to_thread.run_sync(abandon_on_cancel=...),
+  # which bounds a hung blocking Redis ping on /ready (fraud_engine.api._ping).
+  "anyio>=4.1",
 ]
 
 [project.optional-dependencies]

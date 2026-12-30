@@ -38,6 +38,7 @@ from fraud_engine.evaluation import (
     rule_attribution_report,
     value_report,
 )
+from fraud_engine.paysim_fields import FieldFormatError, parse_binary, parse_money, parse_step
 
 MANIFEST_SCHEMA_VERSION = 1
 REQUIRED = {"step", "type", "amount", "nameOrig", "oldbalanceOrg", "nameDest", "isFraud"}
@@ -58,23 +59,20 @@ def tokenise(value: str, key: bytes) -> str:
 
 
 def finite_number(row: dict[str, str], field: str, line: int) -> float:
+    """Parse a money cell with the data-quality gate's grammar (``fraud_engine.paysim_fields``)."""
     try:
-        value = float(row[field])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError(f"line {line}: invalid {field}") from exc
-    if not math.isfinite(value) or value < 0:
-        raise ValueError(f"line {line}: {field} must be finite and non-negative")
-    return value
+        return parse_money(row.get(field), field)
+    except FieldFormatError as exc:
+        raise ValueError(f"line {line}: invalid {field}: {exc.reason}") from exc
 
 
 def build_request(row: dict[str, str], row_number: int, key: bytes) -> dict[str, Any]:
-    step_raw = row.get("step", "")
+    # Same grammar as the gate: "+5", " 5", "1_0" or non-ASCII digits are refused here too,
+    # so a file that passed `make audit-paysim` is read the same way by the replay.
     try:
-        step = int(step_raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"line {row_number}: invalid step") from exc
-    if step < 0:
-        raise ValueError(f"line {row_number}: step must be non-negative")
+        step = parse_step(row.get("step"))
+    except FieldFormatError as exc:
+        raise ValueError(f"line {row_number}: invalid step: {exc.reason}") from exc
     txn_type = row.get("type", "")
     if txn_type not in ALLOWED_TYPES:
         raise ValueError(f"line {row_number}: unsupported transaction type {txn_type!r}")
@@ -540,10 +538,10 @@ def run(
             # post-transaction balance columns. The label is read only after scoring.
             result, attempts_retried = score_with_retry(send, payload, retry, sleep)
             retries += attempts_retried
-            raw_label = row.get("isFraud", "")
-            if raw_label not in {"0", "1"}:
-                raise ValueError(f"line {row_number}: isFraud must be 0 or 1")
-            label = int(raw_label)
+            try:
+                label = parse_binary(row.get("isFraud"), "isFraud")
+            except FieldFormatError as exc:
+                raise ValueError(f"line {row_number}: invalid isFraud: {exc.reason}") from exc
             decision = str(result["decision"]).upper()
             if decision not in {"APPROVE", "REVIEW", "BLOCK"}:
                 raise RuntimeError(f"unexpected decision {decision!r}")

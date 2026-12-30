@@ -42,6 +42,31 @@ python -m fraud_engine.paysim_audit data/raw/paysim.csv \
   before.
 - A malformed pin (not 64 hex characters) is a usage error, exit 2, before the file is opened.
 
+## Field grammar (shared with the replay)
+
+The gate and the [v2 replay](paysim-preauth-replay.md) parse cells with one definition,
+`fraud_engine.paysim_fields`, so a file that passes `make audit-paysim` is read the same way
+by the replay and by the training loader:
+
+| Field | Accepted | Refused (examples) |
+|---|---|---|
+| `step` | ASCII digits only: `0`, `743`, `007` | `+5`, ` 5`, `1_0`, `1.0`, `-1`, non-ASCII digits |
+| `amount`, `oldbalanceOrg`, `newbalanceOrig`, `oldbalanceDest`, `newbalanceDest` | unsigned ASCII decimal, optional exponent, finite: `9839.64`, `0`, `.5`, `1e+07` | `+5`, `-0.0`, ` 12`, `1_000`, `1,000`, `nan`, `inf`, `1e999`, `0x10`, non-ASCII digits |
+| `isFraud`, `isFlaggedFraud` | exactly `0` or `1` | `01`, ` 1`, `1.0`, `true` |
+
+Why it matters: Python's `float()` / `int()`, which the gate and the replay used before,
+accept `1_000`, surrounding spaces, a leading `+` and non-ASCII digits such as `١٢` (read as
+12). pandas, which the training loader uses, refuses `1_000` and `١٢`. So a file could pass
+the gate and then fail in training, and the replay accepted steps (`+5`, ` 5`) the gate
+refused. Now every cell the gate accepts is parsed to the same number by the gate, the
+replay and pandas, and the gate and the replay accept and refuse exactly the same cells
+(`tests/test_paysim_fields.py`). Errors name the line and field, never the cell value, e.g.
+`line 7: invalid amount: must be an unsigned decimal number`.
+
+The training loader is deliberately left on pandas: it accepts a little more than the gate
+(surrounding spaces, a leading `+`), which is safe because the gate runs first and refuses
+those files.
+
 **What this repo does not record.** It does not commit an expected digest for the Kaggle
 file, because no run here has downloaded it (the download needs the dataset owner's Kaggle
 credentials; see [#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96)). Record the digest from your
