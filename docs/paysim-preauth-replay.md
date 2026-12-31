@@ -134,8 +134,9 @@ byte-identical to the golden; outages longer than the policy and `409` conflicts
   precision, recall and confusion matrix, plus the same metrics grouped independently by
   transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`), average precision
   overall and per type, value-weighted outcomes overall and per type, [decision-tier
-  outcomes](#decision-tiers), [per-rule attribution](#rule-attribution), the baseline comparison
-  and the run manifest described below.
+  outcomes](#decision-tiers), [per-rule attribution](#rule-attribution), [time-slice
+  stability](#time-slice-stability), the baseline comparison and the run manifest described
+  below.
 - Every block with counts and rates (overall, each transaction type, and the baseline) also has
   `confidence_95`: 95% Wilson score intervals `[lower, upper]` for `fraud_prevalence`,
   `review_rate`, `precision` and `recall`, each `null` exactly when its rate is. On the
@@ -291,6 +292,46 @@ that is still approved (the fourth burst cash-out reaches 0.25), which is the ki
 this view exists to surface. With 1 to 16 firings per rule, the intervals span most of
 `[0, 1]`: the fixture exercises every rule, it does not rank them.
 
+## Time-slice stability
+
+One precision or recall over a whole replay can hide a policy that works early in the sample
+and fails later: a fraud pattern that only appears mid-month, or velocity rules whose state is
+still warming up. `by_time_slice` (`fraud_engine.evaluation.time_slice_report`) splits the
+scored rows into consecutive windows of `--slice-steps` steps (default 24, one simulated day:
+a PaySim step is one hour), aligned to the first replayed step, and reports each window with
+the overall contract: counts, rates and Wilson intervals (`outcome_report`) plus
+value-weighted outcomes (`value`).
+
+| Field | Meaning |
+|---|---|
+| `slice_steps`, `alignment` | Window width, and that window `k` covers steps `first + k·slice_steps` to `first + (k+1)·slice_steps − 1` |
+| `slices[]` | `first_step`, `last_step`, then the same fields as the overall report (`transactions`, `fraud_prevalence`, `review_rate`, `precision`, `recall`, `confusion`, `confidence_95`) and `value` |
+| `stability.slices`, `empty_slices`, `slices_without_fraud` | How many windows, how many had no payments, how many had payments but no fraud |
+| `stability.precision` / `recall` / `review_rate` | Lowest and highest **defined** value across windows, the `first_step` of each, their `range`, and `slices_defined` |
+
+Every window between the first and last step is listed, empty ones included (rates `null`), so
+a gap in the data shows up instead of being skipped. A window with no fraud has no recall and
+is left out of the recall spread rather than counted as 0. The windows partition the run: their
+confusion cells and value sums add up to the overall ones. `step` is only used to group rows
+that were already scored; the width is recorded as `manifest.replay.slice_steps` and checked
+before the first request, so a bad value never costs a replay.
+
+The committed fixture spans steps 1–6, inside one day, so `make replay-fixture` reports a single
+window equal to the overall result. Narrow windows show what the section is for
+(`FRE_REPLAY_HMAC_KEY=fixture-only-pseudonymisation-key-not-a-secret python
+scripts/replay_paysim_preauth.py --in-process --slice-steps 3`):
+
+| Steps | Payments | Fraud | Flagged | Precision | Recall | Fraud value flagged |
+|---|---|---|---|---|---|---|
+| 1–3 | 16 | 4 | 3 | 1.000 (3/3; 95% CI 0.439–1.000) | 0.750 (3/4; 95% CI 0.301–0.954) | 99.76% |
+| 4–6 | 10 | 2 | 1 | 0.000 (0/1; 95% CI 0.000–0.793) | 0.000 (0/2; 95% CI 0.000–0.658) | 0.00% |
+
+The overall precision of 0.750 and recall of 0.500 are an average of a window where v2 catches
+three of four frauds with no false alarm and a window where it catches neither fraud and its
+one alert is wrong. On 10 to 16 payments the intervals overlap, so this is a demonstration of
+the view, not evidence of drift; on the full dataset, read windows through their intervals and
+counts, never their point estimates alone.
+
 ## Run manifest
 
 Every report carries a `manifest` object recording exactly what the replay ran on, so a
@@ -299,7 +340,7 @@ result can be audited and reproduced later:
 | Section | Fields |
 |---|---|
 | `dataset` | `file_name`, `sha256` and `size_bytes` of the **whole** input file (even with `--limit`), `rows_scored`, `first_step` / `last_step` of the scored rows (`null` when nothing was scored) |
-| `replay` | `limit`, ordering rule, `transport`, `retry` policy (see above), `scoring_endpoint` (path only; host is deliberately omitted), `api_key_used` (boolean only), pseudonymisation scheme, `random_seed` (`null`: the replay uses no randomness), `deterministic` |
+| `replay` | `limit`, ordering rule, `transport`, `retry` policy (see above), `slice_steps` ([time-slice stability](#time-slice-stability)), `scoring_endpoint` (path only; host is deliberately omitted), `api_key_used` (boolean only), pseudonymisation scheme, `random_seed` (`null`: the replay uses no randomness), `deterministic` |
 | `service` | `rulebook_sha256` (SHA-256 of `GET /v2/rules` in canonical JSON), sorted `rule_codes`, and every `model_version` the API returned |
 | `code` | git `revision` and whether tracked files were modified (`dirty`); both `null` outside a git checkout. `--code-revision <sha>` records a revision explicitly (e.g. from an exported CI tree) |
 

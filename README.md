@@ -113,6 +113,12 @@ together) go to the review queue: blocking is not where the value is caught here
 [Per rule](docs/paysim-preauth-replay.md#rule-attribution) (`by_rule`, same command A), the
 broad type rule P001 fires on 16 payments, 12 of them approved, and the origin-velocity rule
 P005 fires once, on a fraud that is still approved (5/6 and 1/6 of the frauds covered).
+Split into [3-step time windows](docs/paysim-preauth-replay.md#time-slice-stability)
+(`by_time_slice`; the same fixture via `python scripts/replay_paysim_preauth.py --in-process
+--slice-steps 3`, with `FRE_REPLAY_HMAC_KEY` set as `make replay-fixture` sets it), the same
+policy has precision 1.000 (3/3) and recall 0.750 (3/4) in steps 1–3 but 0.000 (0/1) and
+0.000 (0/2) in steps 4–6: the overall 0.750 / 0.500 averages two very different windows
+(their intervals still overlap on 10–16 payments).
 
 **Limitations.** All data here is synthetic, so none of this is evidence of production
 performance. The generated data is almost perfectly separable, which is why the model looks
@@ -1071,6 +1077,7 @@ either as a usage error (exit status 2). Blank values mean the default.
 - [x] Decision-tier outcomes in the replay report: payments, share, fraud rate (precision for REVIEW / BLOCK, false omission rate for APPROVE) and fraud / legitimate value inside each of APPROVE, REVIEW and BLOCK, with Wilson intervals, so the hard-decline tier is no longer hidden inside "flagged" (`by_decision`, `decision_tier_report`)
 - [x] Per-rule attribution in the replay report: for each v2 rule, firings and fire rate, fraud among its firings (hit precision), share of all fraud and fraud value it touched, and its APPROVE / REVIEW / BLOCK split, with Wilson intervals; the replay fails closed on missing or malformed `rule_hits` or a rule outside the pinned rulebook, and the event log records each row's `rule_codes` (`by_rule`, `rule_attribution_report`)
 - [x] Value-weighted and per-transaction-type outcomes in the training report, matching the replay report's contract: fraud value flagged / legitimate value held up and every metric per type, for the model and the rules-only baseline; raw `amount` / `type` carried as evaluation-only frame columns that `leakage_checks` refuses as features (`value`, `by_transaction_type`, `EVAL_COLUMNS`)
+- [x] Time-slice stability in the replay report: counts, rates, Wilson intervals and value outcomes per window of `--slice-steps` steps (default one simulated day), empty windows listed, and the lowest / highest defined precision, recall and review rate across windows with where they occurred (`by_time_slice`, `time_slice_report`; the time-slice stability item of [ADR-001](docs/adr-001-preauthorisation-contract.md#migration-acceptance-criteria))
 - [x] Uncertainty beside every rate: 95% Wilson score intervals for prevalence, review rate, precision and recall in training metrics and the replay report (policy, baseline, per type), `null` exactly when the rate is (`confidence_95`, `wilson_interval`; the uncertainty part of [#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96)'s report spec, which needs no dataset)
 - [ ] Full-dataset PaySim benchmark of the v2 pre-authorisation policy ([#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96); needs the Kaggle download, which CI and the daily runs do not have)
   - [x] Dataset provenance pin: the data-quality audit hashes the exact bytes it parses in the same pass and records `dataset.sha256` / `size_bytes` (same convention as the replay manifest); `--expect-sha256` / `--expect-size` (`make audit-paysim PAYSIM_SHA256=…`) fail closed with exit 2 on a different download, a truncated file or an edited copy, reported as the wrong file rather than as its first odd row (`DatasetProvenanceError`)
