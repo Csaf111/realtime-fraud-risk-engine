@@ -300,6 +300,89 @@
       }
     }
   },
+  "by_time_slice": {
+    "slice_steps": 24,
+    "alignment": "windows start at the first replayed step",
+    "slices": [
+      {
+        "first_step": 1,
+        "last_step": 24,
+        "transactions": 26,
+        "fraud_prevalence": 0.23076923076923078,
+        "flagged_count": 4,
+        "review_rate": 0.15384615384615385,
+        "precision": 0.75,
+        "recall": 0.5,
+        "confusion": {
+          "true_positive": 3,
+          "false_positive": 1,
+          "false_negative": 3,
+          "true_negative": 19
+        },
+        "confidence_95": {
+          "method": "wilson",
+          "fraud_prevalence": [
+            0.110338,
+            0.420516
+          ],
+          "review_rate": [
+            0.0615,
+            0.335312
+          ],
+          "precision": [
+            0.300642,
+            0.954413
+          ],
+          "recall": [
+            0.187616,
+            0.812384
+          ]
+        },
+        "value": {
+          "fraud_count": 6,
+          "fraud_flagged_count": 3,
+          "fraud_value": 417580.0,
+          "fraud_value_flagged": 416025.0,
+          "fraud_value_missed": 1555.0,
+          "value_recall": 0.996276162651468,
+          "legitimate_count": 20,
+          "legitimate_flagged_count": 1,
+          "legitimate_value": 263523.59,
+          "legitimate_value_flagged": 3000.0,
+          "legitimate_value_flag_rate": 0.011384180065245771
+        }
+      }
+    ],
+    "stability": {
+      "slices": 1,
+      "empty_slices": 0,
+      "slices_without_fraud": 0,
+      "precision": {
+        "slices_defined": 1,
+        "min": 0.75,
+        "min_first_step": 1,
+        "max": 0.75,
+        "max_first_step": 1,
+        "range": 0.0
+      },
+      "recall": {
+        "slices_defined": 1,
+        "min": 0.5,
+        "min_first_step": 1,
+        "max": 0.5,
+        "max_first_step": 1,
+        "range": 0.0
+      },
+      "review_rate": {
+        "slices_defined": 1,
+        "min": 0.15384615384615385,
+        "min_first_step": 1,
+        "max": 0.15384615384615385,
+        "max_first_step": 1,
+        "range": 0.0
+      }
+    }
+  },
   "by_transaction_type": {
     "CASH_IN": {
       "transactions": 2,
@@ -642,7 +725,8 @@
         ],
         "resend": "identical payload and transaction_id (idempotent replay)",
         "on_exhaustion": "fail the run; no report is written"
-      }
+      },
+      "slice_steps": 24
     },
     "service": {
       "rulebook_sha256": "59f698215c317618b99c62b7159ac7a4b6c9a1daaab15b20e4201ec9326b3e4b",

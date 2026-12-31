@@ -33,9 +33,11 @@ from fraud_engine.baseline import (
     ranking_quality,
 )
 from fraud_engine.evaluation import (
+    DEFAULT_SLICE_STEPS,
     decision_tier_report,
     outcome_report,
     rule_attribution_report,
+    time_slice_report,
     value_report,
 )
 from fraud_engine.paysim_fields import FieldFormatError, parse_binary, parse_money, parse_step
@@ -415,6 +417,7 @@ def build_manifest(
     code: dict[str, Any],
     transport: str = "http",
     retry: RetryPolicy | None = None,
+    slice_steps: int = DEFAULT_SLICE_STEPS,
 ) -> dict[str, Any]:
     """Machine-readable record of exactly what a replay ran on.
 
@@ -441,6 +444,7 @@ def build_manifest(
             "deterministic": True,
             "transport": transport,
             "retry": (retry or RetryPolicy()).describe(),
+            "slice_steps": slice_steps,
         },
         "service": {
             "rulebook_sha256": rulebook_digest(rulebook),
@@ -479,6 +483,7 @@ def run(
     retry: RetryPolicy | None = None,
     sleep: Callable[[float], None] = time.sleep,
     baseline: AmountBaseline | None = None,
+    slice_steps: int = DEFAULT_SLICE_STEPS,
 ) -> dict[str, Any]:
     """Replay ``input_path`` in source order; ``service`` replaces the HTTP client.
 
@@ -488,7 +493,13 @@ def run(
 
     ``baseline`` is evaluated on the amounts actually sent to the API, so it sees nothing
     the served policy did not.
+
+    ``slice_steps`` sets the width of the time windows in ``by_time_slice`` (default one
+    simulated day); it only groups scored rows for the report and is validated before the
+    first request, so a bad value never costs a replay.
     """
+    if isinstance(slice_steps, bool) or not isinstance(slice_steps, int) or slice_steps < 1:
+        raise ValueError("slice_steps must be a positive integer")
     retry = retry or RetryPolicy()
     retries = 0
 
@@ -509,6 +520,7 @@ def run(
     labels_by_type: dict[str, list[tuple[int, int]]] = defaultdict(list)
     scores: list[float] = []
     amounts: list[float] = []
+    steps: list[int] = []
     decisions: list[str] = []
     fired_rules: list[list[str]] = []
     rows_by_type: dict[str, list[int]] = defaultdict(list)
@@ -560,6 +572,7 @@ def run(
             labels_and_flags.append((label, flagged))
             scores.append(result.get("risk_score"))  # missing: average precision rejects it
             amounts.append(payload["amount"])
+            steps.append(payload["step"])
             decisions.append(decision)
             labels_by_type[payload["type"]].append((label, flagged))
             counts[decision] += 1
@@ -596,6 +609,13 @@ def run(
     report["by_rule"] = rule_attribution_report(
         zip(labels, decisions, amounts, fired_rules, strict=True), rule_order
     )
+    report["by_time_slice"] = time_slice_report(
+        (
+            (step, label, flagged, amount)
+            for step, (label, flagged), amount in zip(steps, labels_and_flags, amounts, strict=True)
+        ),
+        slice_steps,
+    )
     report["by_transaction_type"] = evaluate_by_type(labels_by_type)
     for txn_type, rows in rows_by_type.items():
         report["by_transaction_type"][txn_type]["average_precision"] = ranking_quality(
@@ -626,6 +646,7 @@ def run(
         code=code if code is not None else git_revision(),
         transport=service.transport if service else "http",
         retry=retry,
+        slice_steps=slice_steps,
     )
     if retries:
         print(f"replay: {retries} transient failure(s) retried", file=sys.stderr)
@@ -680,6 +701,13 @@ def main() -> None:
         "before looking at results (default: %(default)s)",
     )
     parser.add_argument(
+        "--slice-steps",
+        type=int,
+        default=DEFAULT_SLICE_STEPS,
+        help="Width in steps of each time window in the report's by_time_slice section "
+        "(default: %(default)s, one simulated day)",
+    )
+    parser.add_argument(
         "--code-revision",
         help="Record this revision in the manifest instead of asking git (e.g. in CI exports)",
     )
@@ -690,6 +718,8 @@ def main() -> None:
         args.csv = FIXTURE_PATH
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
+    if args.slice_steps < 1:
+        parser.error("--slice-steps must be positive")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be positive")
     try:
@@ -719,6 +749,7 @@ def main() -> None:
                     service=service,
                     retry=retry,
                     baseline=baseline,
+                    slice_steps=args.slice_steps,
                 )
         else:
             api_key = os.getenv("FRE_API_KEY")
@@ -733,6 +764,7 @@ def main() -> None:
                 service=HttpService(args.endpoint, api_key, args.timeout),
                 retry=retry,
                 baseline=baseline,
+                slice_steps=args.slice_steps,
             )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"replay failed: {exc}", file=sys.stderr)

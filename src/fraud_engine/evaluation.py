@@ -23,6 +23,7 @@ a model. Pure Python, so it is usable without numpy or scikit-learn.
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Collection, Iterable, Sequence
 from decimal import Decimal
@@ -333,5 +334,100 @@ def outcome_report(outcomes: Iterable[tuple[int, int]]) -> dict[str, Any]:
             "review_rate": _interval(tp + fp, total),
             "precision": _interval(tp, tp + fp),
             "recall": _interval(tp, tp + fn),
+        },
+    }
+
+
+#: Default replay slice width: one simulated day (a PaySim ``step`` is one hour).
+DEFAULT_SLICE_STEPS = 24
+
+
+def _spread(slices: list[dict[str, Any]], metric: str) -> dict[str, Any]:
+    """Lowest and highest defined ``metric`` across ``slices``, with where they occurred."""
+    defined = [s for s in slices if s[metric] is not None]
+    if not defined:
+        return {
+            "slices_defined": 0,
+            "min": None,
+            "min_first_step": None,
+            "max": None,
+            "max_first_step": None,
+            "range": None,
+        }
+    low = min(defined, key=lambda s: (s[metric], s["first_step"]))
+    high = max(defined, key=lambda s: (s[metric], -s["first_step"]))
+    return {
+        "slices_defined": len(defined),
+        "min": low[metric],
+        "min_first_step": low["first_step"],
+        "max": high[metric],
+        "max_first_step": high["first_step"],
+        "range": high[metric] - low[metric],
+    }
+
+
+def time_slice_report(
+    outcomes: Iterable[tuple[int, int, int, float]],
+    slice_steps: int = DEFAULT_SLICE_STEPS,
+) -> dict[str, Any]:
+    """Outcomes per consecutive window of ``slice_steps`` steps for ``(step, is_fraud,
+    is_flagged, amount)`` rows, so a reader can see whether a headline rate holds over time.
+
+    A single precision or recall over a whole replay can hide a policy that works in one
+    week and fails in the next (a fraud pattern that appears mid-sample, a velocity rule
+    that only fires once state has warmed up). This splits the run into windows of
+    ``slice_steps`` steps, aligned to the first step in the data (window ``k`` covers steps
+    ``first + k * slice_steps`` to ``first + (k + 1) * slice_steps - 1``), and reports each
+    with the same contract as the overall report: :func:`outcome_report` counts, rates and
+    Wilson intervals, plus :func:`value_report` money outcomes.
+
+    Every window from the first to the last observed step is listed, including empty ones
+    (``transactions`` 0, every rate ``None``), so a gap in the data is visible rather than
+    silently skipped. ``stability`` gives the lowest and highest defined precision, recall
+    and review rate across windows, where they occurred and how many windows defined them;
+    a window with no fraud has no recall and is left out of the recall spread, not counted
+    as 0. Small windows have wide intervals: compare windows through their
+    ``confidence_95``, not their point estimates alone.
+
+    ``step`` is used only to group already-scored rows for evaluation; it never reaches a
+    feature, rule or model through this function.
+    """
+    if isinstance(slice_steps, bool) or not isinstance(slice_steps, int) or slice_steps < 1:
+        raise ValueError("slice_steps must be a positive integer")
+    rows = list(outcomes)
+    if any(isinstance(step, bool) or not isinstance(step, int) or step < 0 for step, *_ in rows):
+        raise ValueError("step must be a nonnegative integer")
+    if any(later[0] < earlier[0] for earlier, later in itertools.pairwise(rows)):
+        raise ValueError("rows must be ordered by non-decreasing step")
+    slices: list[dict[str, Any]] = []
+    if rows:
+        first = rows[0][0]
+        windows = (rows[-1][0] - first) // slice_steps + 1
+        grouped: list[list[tuple[int, int, float]]] = [[] for _ in range(windows)]
+        for step, label, flagged, amount in rows:
+            grouped[(step - first) // slice_steps].append((label, flagged, amount))
+        for index, members in enumerate(grouped):
+            start = first + index * slice_steps
+            slices.append(
+                {
+                    "first_step": start,
+                    "last_step": start + slice_steps - 1,
+                    **outcome_report((label, flagged) for label, flagged, _ in members),
+                    "value": value_report(members),
+                }
+            )
+    return {
+        "slice_steps": slice_steps,
+        "alignment": "windows start at the first replayed step",
+        "slices": slices,
+        "stability": {
+            "slices": len(slices),
+            "empty_slices": sum(1 for s in slices if s["transactions"] == 0),
+            "slices_without_fraud": sum(
+                1 for s in slices if s["transactions"] and s["fraud_prevalence"] == 0
+            ),
+            "precision": _spread(slices, "precision"),
+            "recall": _spread(slices, "recall"),
+            "review_rate": _spread(slices, "review_rate"),
         },
     }
