@@ -20,7 +20,8 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -455,6 +456,61 @@ def build_manifest(
     }
 
 
+def _staging_path(path: Path) -> Path:
+    """A hidden sibling of ``path`` for staged writes: same directory, so the final
+    ``os.replace`` is a rename on one filesystem and therefore atomic."""
+    return path.with_name(f".{path.name}.{os.getpid()}.partial")
+
+
+@contextmanager
+def staged_output(path: Path) -> Iterator[tuple[Path, Callable[[], None]]]:
+    """Stage a file next to ``path`` and put it in place only when asked to.
+
+    Yields the staging path and ``publish``, which atomically renames it to ``path``. If the
+    block raises (including ``KeyboardInterrupt``) or never publishes, the staging file is
+    deleted and whatever was at ``path`` before is left untouched, so a failed replay can
+    neither truncate an earlier good output nor leave a partial one behind. The staging file
+    is created with mode ``x``: normal permissions, and never a silent overwrite.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staging = _staging_path(path)
+    staging.open("x", encoding="utf-8").close()
+    published = False
+
+    def publish() -> None:
+        nonlocal published
+        os.replace(staging, path)
+        published = True
+
+    try:
+        yield staging, publish
+    finally:
+        if not published:
+            staging.unlink(missing_ok=True)
+
+
+def check_output_paths(input_path: Path, output_path: Path, report_path: Path | None) -> None:
+    """Fail before the first request if two of the replay's files are the same file.
+
+    An event log aimed at the dataset would replace the input it was read from, and an event
+    log and report on one path would leave only whichever was written last.
+    """
+    named = [("input", input_path), ("--output", output_path)]
+    if report_path is not None:
+        named.append(("--report", report_path))
+    seen: dict[Path, str] = {}
+    for label, path in named:
+        resolved = path.resolve()
+        if resolved in seen:
+            raise ValueError(f"{label} and {seen[resolved]} must be different files: {path}")
+        seen[resolved] = label
+
+
+def render_report(report: dict[str, Any]) -> str:
+    """The report exactly as the CLI writes it (and the golden fixture pins it)."""
+    return json.dumps(report, indent=2) + "\n"
+
+
 def evaluate(rows: list[tuple[int, int]]) -> dict[str, Any]:
     """Counts and rates for ``(label, flagged)`` rows; undefined rates are ``None``."""
     return {
@@ -484,8 +540,15 @@ def run(
     sleep: Callable[[float], None] = time.sleep,
     baseline: AmountBaseline | None = None,
     slice_steps: int = DEFAULT_SLICE_STEPS,
+    report_path: Path | None = None,
 ) -> dict[str, Any]:
     """Replay ``input_path`` in source order; ``service`` replaces the HTTP client.
+
+    Outputs are all-or-nothing. The event log is written to a staging file beside
+    ``output_path`` and renamed into place only after every row has been scored and the
+    report computed; with ``report_path`` the report (as the CLI renders it) is staged the
+    same way and renamed last, so a new report always sits beside the event log it
+    describes. Any failure deletes the staging files and leaves earlier outputs untouched.
 
     Transient scoring failures are retried per ``retry`` (default :class:`RetryPolicy`)
     with the identical payload; how many retries a run needed is printed to stderr, not
@@ -500,6 +563,7 @@ def run(
     """
     if isinstance(slice_steps, bool) or not isinstance(slice_steps, int) or slice_steps < 1:
         raise ValueError("slice_steps must be a positive integer")
+    check_output_paths(input_path, output_path, report_path)
     retry = retry or RetryPolicy()
     retries = 0
 
@@ -525,129 +589,142 @@ def run(
     fired_rules: list[list[str]] = []
     rows_by_type: dict[str, list[int]] = defaultdict(list)
     previous_step = -1
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with (
-        input_path.open("r", newline="", encoding="utf-8") as source,
-        output_path.open("w", encoding="utf-8") as target,
-    ):
-        reader = csv.DictReader(source)
-        fields = set(reader.fieldnames or [])
-        missing = REQUIRED - fields
-        if missing:
-            raise ValueError(f"dataset is missing required columns: {', '.join(sorted(missing))}")
-        for row_number, row in enumerate(reader, start=2):
-            if limit is not None and len(labels_and_flags) >= limit:
-                break
-            payload = build_request(row, row_number, hmac_key)
-            if payload["step"] < previous_step:
+    with staged_output(output_path) as (staged_events, publish_events):
+        with (
+            input_path.open("r", newline="", encoding="utf-8") as source,
+            staged_events.open("w", encoding="utf-8") as target,
+        ):
+            reader = csv.DictReader(source)
+            fields = set(reader.fieldnames or [])
+            missing = REQUIRED - fields
+            if missing:
                 raise ValueError(
-                    f"line {row_number}: PaySim rows are not ordered by non-decreasing step"
+                    f"dataset is missing required columns: {', '.join(sorted(missing))}"
                 )
-            previous_step = payload["step"]
-            if first_step is None:
-                first_step = payload["step"]
-            # Critical boundary: the request contains no isFraud/isFlaggedFraud or
-            # post-transaction balance columns. The label is read only after scoring.
-            result, attempts_retried = score_with_retry(send, payload, retry, sleep)
-            retries += attempts_retried
-            try:
-                label = parse_binary(row.get("isFraud"), "isFraud")
-            except FieldFormatError as exc:
-                raise ValueError(f"line {row_number}: invalid isFraud: {exc.reason}") from exc
-            decision = str(result["decision"]).upper()
-            if decision not in {"APPROVE", "REVIEW", "BLOCK"}:
-                raise RuntimeError(f"unexpected decision {decision!r}")
-            flagged = int(decision != "APPROVE")
-            codes = rule_hit_codes(result)
-            unknown = sorted(set(codes) - known_rules)
-            if unknown:
-                # The report attributes outcomes to the pinned rulebook; a rule it does not
-                # list means the served policy changed mid-run or the rulebook is stale.
-                raise RuntimeError(
-                    f"line {row_number}: scoring API fired rule(s) not in the pinned "
-                    f"rulebook: {', '.join(unknown)}"
+            for row_number, row in enumerate(reader, start=2):
+                if limit is not None and len(labels_and_flags) >= limit:
+                    break
+                payload = build_request(row, row_number, hmac_key)
+                if payload["step"] < previous_step:
+                    raise ValueError(
+                        f"line {row_number}: PaySim rows are not ordered by non-decreasing step"
+                    )
+                previous_step = payload["step"]
+                if first_step is None:
+                    first_step = payload["step"]
+                # Critical boundary: the request contains no isFraud/isFlaggedFraud or
+                # post-transaction balance columns. The label is read only after scoring.
+                result, attempts_retried = score_with_retry(send, payload, retry, sleep)
+                retries += attempts_retried
+                try:
+                    label = parse_binary(row.get("isFraud"), "isFraud")
+                except FieldFormatError as exc:
+                    raise ValueError(f"line {row_number}: invalid isFraud: {exc.reason}") from exc
+                decision = str(result["decision"]).upper()
+                if decision not in {"APPROVE", "REVIEW", "BLOCK"}:
+                    raise RuntimeError(f"unexpected decision {decision!r}")
+                flagged = int(decision != "APPROVE")
+                codes = rule_hit_codes(result)
+                unknown = sorted(set(codes) - known_rules)
+                if unknown:
+                    # The report attributes outcomes to the pinned rulebook; a rule it does not
+                    # list means the served policy changed mid-run or the rulebook is stale.
+                    raise RuntimeError(
+                        f"line {row_number}: scoring API fired rule(s) not in the pinned "
+                        f"rulebook: {', '.join(unknown)}"
+                    )
+                fired_rules.append(codes)
+                rows_by_type[payload["type"]].append(len(labels_and_flags))
+                labels_and_flags.append((label, flagged))
+                scores.append(result.get("risk_score"))  # missing: average precision rejects it
+                amounts.append(payload["amount"])
+                steps.append(payload["step"])
+                decisions.append(decision)
+                labels_by_type[payload["type"]].append((label, flagged))
+                counts[decision] += 1
+                if result.get("model_version") is not None:
+                    model_versions.add(str(result["model_version"]))
+                target.write(
+                    json.dumps(
+                        {
+                            "source_row": row_number,
+                            "step": payload["step"],
+                            "transaction_id": payload["transaction_id"],
+                            "decision": decision,
+                            "risk_score": result.get("risk_score"),
+                            "rule_codes": codes,
+                            "model_version": result.get("model_version"),
+                            "is_fraud": label,
+                        },
+                        separators=(",", ":"),
+                    )
+                    + "\n"
                 )
-            fired_rules.append(codes)
-            rows_by_type[payload["type"]].append(len(labels_and_flags))
-            labels_and_flags.append((label, flagged))
-            scores.append(result.get("risk_score"))  # missing: average precision rejects it
-            amounts.append(payload["amount"])
-            steps.append(payload["step"])
-            decisions.append(decision)
-            labels_by_type[payload["type"]].append((label, flagged))
-            counts[decision] += 1
-            if result.get("model_version") is not None:
-                model_versions.add(str(result["model_version"]))
-            target.write(
-                json.dumps(
-                    {
-                        "source_row": row_number,
-                        "step": payload["step"],
-                        "transaction_id": payload["transaction_id"],
-                        "decision": decision,
-                        "risk_score": result.get("risk_score"),
-                        "rule_codes": codes,
-                        "model_version": result.get("model_version"),
-                        "is_fraud": label,
-                    },
-                    separators=(",", ":"),
+        labels = [label for label, _ in labels_and_flags]
+        report = evaluate(labels_and_flags)
+        report["average_precision"] = ranking_quality(scores, labels)
+        report["value"] = value_report(
+            (label, flagged, amount)
+            for (label, flagged), amount in zip(labels_and_flags, amounts, strict=True)
+        )
+        report["decisions"] = dict(sorted(counts.items()))
+        report["by_decision"] = decision_tier_report(
+            (label, decision, amount)
+            for label, decision, amount in zip(labels, decisions, amounts, strict=True)
+        )
+        report["by_rule"] = rule_attribution_report(
+            zip(labels, decisions, amounts, fired_rules, strict=True), rule_order
+        )
+        report["by_time_slice"] = time_slice_report(
+            (
+                (step, label, flagged, amount)
+                for step, (label, flagged), amount in zip(
+                    steps, labels_and_flags, amounts, strict=True
                 )
-                + "\n"
+            ),
+            slice_steps,
+        )
+        report["by_transaction_type"] = evaluate_by_type(labels_by_type)
+        for txn_type, rows in rows_by_type.items():
+            report["by_transaction_type"][txn_type]["average_precision"] = ranking_quality(
+                [scores[i] for i in rows], [labels[i] for i in rows]
             )
-    labels = [label for label, _ in labels_and_flags]
-    report = evaluate(labels_and_flags)
-    report["average_precision"] = ranking_quality(scores, labels)
-    report["value"] = value_report(
-        (label, flagged, amount)
-        for (label, flagged), amount in zip(labels_and_flags, amounts, strict=True)
-    )
-    report["decisions"] = dict(sorted(counts.items()))
-    report["by_decision"] = decision_tier_report(
-        (label, decision, amount)
-        for label, decision, amount in zip(labels, decisions, amounts, strict=True)
-    )
-    report["by_rule"] = rule_attribution_report(
-        zip(labels, decisions, amounts, fired_rules, strict=True), rule_order
-    )
-    report["by_time_slice"] = time_slice_report(
-        (
-            (step, label, flagged, amount)
-            for step, (label, flagged), amount in zip(steps, labels_and_flags, amounts, strict=True)
-        ),
-        slice_steps,
-    )
-    report["by_transaction_type"] = evaluate_by_type(labels_by_type)
-    for txn_type, rows in rows_by_type.items():
-        report["by_transaction_type"][txn_type]["average_precision"] = ranking_quality(
-            [scores[i] for i in rows], [labels[i] for i in rows]
+            report["by_transaction_type"][txn_type]["value"] = value_report(
+                (*labels_and_flags[i], amounts[i]) for i in rows
+            )
+        report["baseline_comparison"] = compare_with_baseline(
+            labels=labels,
+            policy_flags=[bool(flagged) for _, flagged in labels_and_flags],
+            policy_scores=scores,
+            amounts=amounts,
+            baseline=baseline,
         )
-        report["by_transaction_type"][txn_type]["value"] = value_report(
-            (*labels_and_flags[i], amounts[i]) for i in rows
+        report["source"] = input_path.name
+        report["scoring_endpoint"] = "/v2/score"
+        report["manifest"] = build_manifest(
+            input_path=input_path,
+            rows_scored=len(labels_and_flags),
+            first_step=first_step,
+            last_step=previous_step if first_step is not None else None,
+            limit=limit,
+            endpoint=endpoint,
+            api_key_used=bool(api_key),
+            rulebook=rulebook,
+            model_versions=model_versions,
+            code=code if code is not None else git_revision(),
+            transport=service.transport if service else "http",
+            retry=retry,
+            slice_steps=slice_steps,
         )
-    report["baseline_comparison"] = compare_with_baseline(
-        labels=labels,
-        policy_flags=[bool(flagged) for _, flagged in labels_and_flags],
-        policy_scores=scores,
-        amounts=amounts,
-        baseline=baseline,
-    )
-    report["source"] = input_path.name
-    report["scoring_endpoint"] = "/v2/score"
-    report["manifest"] = build_manifest(
-        input_path=input_path,
-        rows_scored=len(labels_and_flags),
-        first_step=first_step,
-        last_step=previous_step if first_step is not None else None,
-        limit=limit,
-        endpoint=endpoint,
-        api_key_used=bool(api_key),
-        rulebook=rulebook,
-        model_versions=model_versions,
-        code=code if code is not None else git_revision(),
-        transport=service.transport if service else "http",
-        retry=retry,
-        slice_steps=slice_steps,
-    )
+        if report_path is None:
+            publish_events()
+        else:
+            with staged_output(report_path) as (staged_report, publish_report):
+                staged_report.write_text(render_report(report), encoding="utf-8")
+                # Events first, report last: a new report is the commit marker for the
+                # event log beside it.
+                publish_events()
+                publish_report()
     if retries:
         print(f"replay: {retries} transient failure(s) retried", file=sys.stderr)
     return report
@@ -750,6 +827,7 @@ def main() -> None:
                     retry=retry,
                     baseline=baseline,
                     slice_steps=args.slice_steps,
+                    report_path=args.report,
                 )
         else:
             api_key = os.getenv("FRE_API_KEY")
@@ -765,13 +843,12 @@ def main() -> None:
                 retry=retry,
                 baseline=baseline,
                 slice_steps=args.slice_steps,
+                report_path=args.report,
             )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"replay failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
-    args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(report, indent=2))
+    print(render_report(report), end="")
 
 
 if __name__ == "__main__":
