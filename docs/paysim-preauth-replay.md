@@ -115,7 +115,8 @@ API's idempotency then returns the original decision (`X-Idempotent-Replay: true
 recording velocity a second time. Retries are bounded by `--max-attempts` (default 3, i.e.
 up to two retries; `1` disables them) with exponential backoff starting at
 `--retry-backoff` seconds (default 0.5: 0.5 s, 1 s, ...). When the attempts run out the
-replay **fails closed**: it exits non-zero and writes no report. It never skips a row,
+replay **fails closed**: it exits non-zero and publishes neither a report nor an event log
+(see [all-or-nothing outputs](#all-or-nothing-outputs)). It never skips a row,
 because a gap would silently change both the order-dependent velocity history of every
 later transaction and the evaluated sample.
 
@@ -125,6 +126,25 @@ a function of the inputs and two runs still compare byte-for-byte. `tests/test_r
 pins this through the real `/v2` app: responses lost *after* the app committed them (including
 rows inside the P005 burst and P006 fan-in windows) are retried and the report and events are
 byte-identical to the golden; outages longer than the policy and `409` conflicts fail the run.
+
+## All-or-nothing outputs
+
+A replay either publishes a complete event log *and* its report, or changes nothing on disk.
+While it runs, events are written to a hidden staging file beside `--output`
+(`.<name>.<pid>.partial`); the report is staged beside `--report` once every row has been
+scored. Both are then renamed into place with `os.replace` (atomic on one filesystem), the
+event log first and the report last, so a new report always sits beside the event log it
+describes. Any failure (an exhausted retry, a `409`, an invalid response or row, a rule
+outside the pinned rulebook, Ctrl-C) deletes the staging files and exits non-zero, leaving
+the previous run's files exactly as they were: a failed rerun can neither truncate a good
+report nor leave a half-written event log that disagrees with it. Before this, the event log
+was opened in place, so a failure on row 10 replaced the last good log with nine rows.
+
+Paths that would clobber each other fail before the rulebook is fetched or anything is
+scored: `--output` or `--report` resolving to the input dataset (which the rename would
+overwrite), or `--output` and `--report` resolving to one file. Staging files are created
+exclusively, so an unexplained leftover one (from a `SIGKILL`) is never silently reused.
+`tests/test_replay_outputs.py` pins this through the real `/v2` app and the CLI.
 
 ## Outputs and interpretation
 
