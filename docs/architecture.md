@@ -32,6 +32,10 @@ flowchart LR
         feedback[("Feedback log<br/>served features + label")]
     end
 
+    subgraph delivery["Delivery"]
+        cd["CD: image@digest built from commit<br/>deploy hook → smoke test"]
+    end
+
     client -- "POST /v1/score<br/>POST /v2/score" --> api
     client -. "POST /v1/labels (delayed)" .-> api
     api <-- "claim / replay<br/>transaction_id" --> idem
@@ -52,6 +56,7 @@ flowchart LR
     feedback -- "retrain" --> train
     feedback --> gate
     artifact --> gate
+    cd -. "GET /ready until revision<br/>= deployed commit (bounded)" .-> api
 ```
 
 The same diagram opens the [README](../README.md#start-here); a test keeps the two identical.
@@ -151,7 +156,7 @@ flowchart TD
     checks -- "ok, --model gbt" --> gbt["GradientBoostingClassifier<br/>balanced sample weights"]
     gbt --> parity{"export parity<br/>vs sklearn log-odds"}
     parity -- ok --> eval
-    fit --> eval["Evaluate on test<br/>model vs rules-only"]
+    fit --> eval["Evaluate on test<br/>model vs rules-only<br/>counts · value · per type"]
     eval --> art[("models/baseline.json<br/>+ metrics.json<br/>+ score_reference.json")]
     art -. "FRE_MODEL_PATH<br/>+ FRE_MODEL_SHA256 pin" .-> serve["API / container"]
 ```
@@ -209,6 +214,10 @@ Shadow metrics measure disagreement, not correctness. Once delayed labels arrive
 `python -m fraud_engine.promote` replays the feedback log's unseen tail (after every
 model's training window + embargo) through the live and candidate artifacts and exits 0
 only if the candidate's PR-AUC and recall are within the configured tolerance of live.
+Exit 1 means FAIL or too little labelled evidence; exit 2 means the gate could not run (a
+missing, malformed or digest-mismatched artifact, a corrupt feedback log, a window
+overlapping training data) and is never read as a verdict. The report names both artifacts
+by the SHA-256 of the bytes scored (`--live-sha256` / `--candidate-sha256` pin them).
 Promotion itself (swapping `FRE_MODEL_PATH`) stays a manual, reviewed step.
 
 ## 5. CI/CD and branch promotion

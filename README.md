@@ -44,6 +44,10 @@ flowchart LR
         feedback[("Feedback log<br/>served features + label")]
     end
 
+    subgraph delivery["Delivery"]
+        cd["CD: image@digest built from commit<br/>deploy hook → smoke test"]
+    end
+
     client -- "POST /v1/score<br/>POST /v2/score" --> api
     client -. "POST /v1/labels (delayed)" .-> api
     api <-- "claim / replay<br/>transaction_id" --> idem
@@ -64,21 +68,23 @@ flowchart LR
     feedback -- "retrain" --> train
     feedback --> gate
     artifact --> gate
+    cd -. "GET /ready until revision<br/>= deployed commit (bounded)" .-> api
 ```
 
 More detail: [architecture](docs/architecture.md) ·
 [leakage controls](docs/leakage-safe-preprocessing.md) ·
 [v2 pre-authorisation contract](docs/preauthorisation-v2.md) ·
-[replay benchmark](docs/paysim-preauth-replay.md) · [threat model](docs/threat-model.md)
+[replay benchmark](docs/paysim-preauth-replay.md) · [threat model](docs/threat-model.md) ·
+[every doc, grouped](#documentation)
 
 ### Results summary
 
 | Policy, data | Transactions | Fraud prevalence | Review rate | Precision | Recall | Average precision | Fraud value flagged | Legitimate value flagged | Calibration |
 |---|---|---|---|---|---|---|---|---|---|
-| v2 rules, fixture replay (A) | 26 | 23.08% (6/26) | 15.38% (4/26) | 0.750 (3/4) | 0.500 (3/6) | 0.602 | 99.63% (416,025 / 417,580) | 1.14% (3,000 / 263,523.59) | n/a (not a probability) |
-| Baseline: amount ≥ 200,000, same fixture (A) | 26 | 23.08% (6/26) | 11.54% (3/26) | 0.667 (2/3) | 0.333 (2/6) | 0.443 | 99.38% (415,000 / 417,580) | 94.87% (250,000 / 263,523.59) | n/a (not a probability) |
-| v1 rules only, synthetic test window (B) | 1600 | 1.125% (18/1600) | 3.1875% (51/1600) | 0.353 (18/51) | 1.000 (18/18) | 0.447 | n/a (not reported) | n/a (not reported) | n/a (not a probability) |
-| v1 logistic model, synthetic test window (B) | 1600 | 1.125% (18/1600) | 1.125% (18/1600) | 1.000 (18/18) | 1.000 (18/18) | 1.000 | n/a (not reported) | n/a (not reported) | ECE 0.0004 |
+| v2 rules, fixture replay (A) | 26 | 23.08% (6/26) | 15.38% (4/26) | 0.750 (3/4; 95% CI 0.301–0.954) | 0.500 (3/6; 95% CI 0.188–0.812) | 0.602 | 99.63% (416,025 / 417,580) | 1.14% (3,000 / 263,523.59) | n/a (not a probability) |
+| Baseline: amount ≥ 200,000, same fixture (A) | 26 | 23.08% (6/26) | 11.54% (3/26) | 0.667 (2/3; 95% CI 0.208–0.939) | 0.333 (2/6; 95% CI 0.097–0.700) | 0.443 | 99.38% (415,000 / 417,580) | 94.87% (250,000 / 263,523.59) | n/a (not a probability) |
+| v1 rules only, synthetic test window (B) | 1600 | 1.125% (18/1600) | 3.1875% (51/1600) | 0.353 (18/51; 95% CI 0.236–0.490) | 1.000 (18/18; 95% CI 0.824–1.000) | 0.447 | 100.00% (7,388,258.86 / 7,388,258.86) | 5.38% (3,774,315.62 / 70,157,775.85) | n/a (not a probability) |
+| v1 logistic model, synthetic test window (B) | 1600 | 1.125% (18/1600) | 1.125% (18/1600) | 1.000 (18/18; 95% CI 0.824–1.000) | 1.000 (18/18; 95% CI 0.824–1.000) | 1.000 | 100.00% (7,388,258.86 / 7,388,258.86) | 0.00% (0 / 70,157,775.85) | ECE 0.0004 |
 
 Reproduce: **(A)** `make replay-fixture`, which sends 26 hand-built rows through the real
 `/v2/score` app (REVIEW and BLOCK count as flagged) and compares it with
@@ -86,13 +92,45 @@ Reproduce: **(A)** `make replay-fixture`, which sends 26 hand-built rows through
 payment by its amount ([value-weighted outcomes](docs/paysim-preauth-replay.md#value-weighted-outcomes)):
 v2 catches half the frauds by count but 99.6% of the fraud value, and the baseline's single
 false alarm is a 250,000 payment, so it holds up 94.9% of legitimate value. **(B)** `make train-synthetic`, which trains
-on generated data and tests on a later window after a 24-step embargo (flagged = score ≥ 0.5).
+on generated data and tests on a later window after a 24-step embargo (flagged = score ≥ 0.5);
+its value columns and [per-type split](#value-and-per-type-outcomes) come from the same
+`value` / `by_transaction_type` contract as the replay. All 18 test frauds are TRANSFER (12) or
+CASH_OUT (6); the rules' 33 false alarms are 27 CASH_OUT and 6 TRANSFER.
+Precision and recall carry 95% [Wilson score intervals](#confidence-intervals) from the same
+counts (`confidence_95` in both reports).
+
+"Review rate" above counts every payment v2 flagged (REVIEW or BLOCK). Split by
+[decision tier](docs/paysim-preauth-replay.md#decision-tiers) (`by_decision`, same command A):
+
+| v2 tier, fixture replay (A) | Payments (share) | Fraud in tier | Fraud value | Legitimate value |
+|---|---|---|---|---|
+| BLOCK (hard decline) | 1 (3.85%; 95% CI 0.7–18.9%) | 1.000 (1/1; 95% CI 0.207–1.000) | 1,025 | 0 |
+| REVIEW (analyst queue) | 3 (11.54%; 95% CI 4.0–29.0%) | 0.667 (2/3; 95% CI 0.208–0.939) | 415,000 | 3,000 |
+| APPROVE | 22 (84.62%; 95% CI 66.5–93.9%) | 0.136 (3/22; 95% CI 0.047–0.333) | 1,555 | 260,523.59 |
+
+On the fixture the only hard decline is a 1,025 fraud, while both large frauds (415,000
+together) go to the review queue: blocking is not where the value is caught here.
+[Per rule](docs/paysim-preauth-replay.md#rule-attribution) (`by_rule`, same command A), the
+broad type rule P001 fires on 16 payments, 12 of them approved, and the origin-velocity rule
+P005 fires once, on a fraud that is still approved (5/6 and 1/6 of the frauds covered).
+Split into [3-step time windows](docs/paysim-preauth-replay.md#time-slice-stability)
+(`by_time_slice`; the same fixture via `python scripts/replay_paysim_preauth.py --in-process
+--slice-steps 3`, with `FRE_REPLAY_HMAC_KEY` set as `make replay-fixture` sets it), the same
+policy has precision 1.000 (3/3) and recall 0.750 (3/4) in steps 1–3 but 0.000 (0/1) and
+0.000 (0/2) in steps 4–6: the overall 0.750 / 0.500 averages two very different windows
+(their intervals still overlap on 10–16 payments).
+Every other cut-off on the same scores is listed as an
+[operating point](docs/paysim-preauth-replay.md#operating-points) (`operating_points`, same
+command A): the 0.50 cut-off reproduces the served result above, and lowering it to 0.25
+would catch 4/6 frauds with 7 alerts (precision 0.571, 4/7) but hold up 96.9% of legitimate
+value (255,400 / 263,523.59), because the extra alerts include the 250,000 legitimate payment.
 
 **Limitations.** All data here is synthetic, so none of this is evidence of production
 performance. The generated data is almost perfectly separable, which is why the model looks
 perfect: (B) proves the pipeline runs, not that the model is good. The fixture is built to
 hit every code path (including fraud the amount rule cannot see), so v2 beating the baseline
-there is by construction, and 26 rows support no performance claim. A and B use different data and
+there is by construction, and 26 rows support no performance claim: the intervals show it, since
+v2's and the baseline's precision intervals overlap almost entirely. A and B use different data and
 must not be ranked against each other. Rule scores are heuristic points, not calibrated
 probabilities.
 
@@ -128,7 +166,9 @@ See [the decision-time contract](docs/decision-time-contract.md) and
 - [API](#api)
 - [How scoring works](#how-scoring-works)
 - [Training on PaySim](#training-on-paysim)
+- [Streaming mode](#streaming-mode-kafka-skeleton)
 - [Architecture](#architecture)
+- [Documentation](#documentation)
 - [Testing](#testing)
 - [Docker](#docker)
 - [CI/CD and branches](#cicd-and-branches)
@@ -181,7 +221,7 @@ Interactive docs live at `/docs` (Swagger) and `/redoc`.
 | `POST` | `/v2/score` | Pre-authorisation rules-only scoring under a separate request contract |
 | `GET` | `/v2/rules` | The pre-authorisation rulebook (P001–P006) |
 | `GET` | `/health` | Liveness |
-| `GET` | `/ready` | Readiness + mode (`rules-only` / `rules+model`) + model version; pings Redis backends (including the `redis.asyncio` clients in `async` mode, each bounded by `FRE_READY_TIMEOUT_S`) and returns `503` if one is unreachable |
+| `GET` | `/ready` | Readiness + mode (`rules-only` / `rules+model`) + model version + running `revision` (Git SHA from `FRE_REVISION`, `null` if unset); pings Redis backends (including the `redis.asyncio` clients in `async` mode, each bounded by `FRE_READY_TIMEOUT_S`) and returns `503` if one is unreachable |
 | `GET` | `/metrics` | Prometheus-format counters, latency histogram, per-rule hits, score histogram |
 
 The separate [pre-authorisation v2 contract](docs/preauthorisation-v2.md) accepts only initiation-time facts and prior velocity; it rejects post-event balances and labels. It is rules-only, uses isolated velocity/idempotency namespaces, and is not a calibrated fraud probability. A non-empty transaction ID and an enabled idempotency backend are required; if idempotency is disabled, v2 returns `503`.
@@ -441,7 +481,7 @@ more labels have arrived, replay the feedback log through both artifacts and gat
 ```bash
 python -m fraud_engine.promote --live models/baseline.json --candidate models/candidate.json \
     --feedback data/feedback.jsonl --max-pr-auc-drop 0 --max-recall-drop 0 \
-    --report reports/promotion.json   # exit 0 = PASS, 1 = FAIL or too little evidence
+    --report reports/promotion.json   # exit 0 = PASS, 1 = FAIL or too little evidence, 2 = could not run
 ```
 
 Both models score the served feature vectors (no labels, ids, `step` or logged scores), and
@@ -450,6 +490,14 @@ agreement and fraud newly caught/missed. The evaluation window starts after the 
 window + embargo of any model trained with `--feedback` (read from its metadata); an
 `--after-step` inside it is a `LeakageError`. A window with fewer than `--min-positives`
 labelled frauds (or no legitimate rows) is refused, never passed.
+
+The exit code is the verdict, so a pipeline can tell "do not promote" from "the gate never
+ran": `1` is only ever FAIL or BLOCKED (too little evidence), while a missing, unreadable,
+malformed or digest-mismatched artifact, a missing or corrupt feedback log, a
+feedback-trained artifact without a recorded split, or a window overlapping training data
+exits `2` with one `error:` line and no traceback. Pin the reviewed artifacts with
+`--live-sha256` / `--candidate-sha256` (same digests as `FRE_MODEL_SHA256`); the report's
+`artifacts` block names both by the SHA-256 of the exact bytes that were scored.
 
 ### Request
 
@@ -593,6 +641,44 @@ flagged, confusion matrix). A metric whose denominator is zero is `null`, never 
 that flags nothing has undefined precision, not 0% precision. It also writes `models/baseline.metrics.json`
 with the split boundaries and the leakage report.
 
+### Value and per-type outcomes
+
+Counts alone hide what a fraud team pays for: one missed 2M transfer outweighs fifty caught
+small payments. For both the model and the rules-only baseline, the training metrics JSON
+also carries the same two blocks the [replay report](docs/paysim-preauth-replay.md#value-weighted-outcomes) has:
+
+- `value`: fraud value flagged and missed (`value_recall`) and legitimate value held up
+  (`legitimate_value_flag_rate`), exact decimal sums with payment counts beside them;
+- `by_transaction_type`: every metric above (counts, rates, Wilson intervals, ROC-AUC,
+  PR-AUC, `value`) inside each transaction type, sorted by type name. A type with no fraud
+  (PaySim's CASH_IN, PAYMENT, DEBIT) has `recall`, `pr_auc` and `value_recall` `null`, not 0.
+
+The raw `amount` and `type` reach the evaluator as evaluation-only columns of the feature
+frame (`EVAL_COLUMNS`), read after scoring. The model still sees them only through
+`log_amount` and the `type_*` indicators, and `leakage_checks` refuses either raw column as
+a feature. `train --feedback` and the promotion gate have no raw transaction, so their
+reports keep the count-only shape.
+
+### Confidence intervals
+
+A precision of 1.000 from 18 alerts and one from 18,000 are different findings. Every report
+built on the shared evaluation contract (training metrics for model and rules-only, the
+replay report overall and per transaction type, and its amount baseline) carries
+`confidence_95`: a 95% [Wilson score interval](https://en.wikipedia.org/wiki/Binomial_proportion_confidence_interval#Wilson_score_interval)
+`[lower, upper]` for prevalence, review rate, precision and recall, worked out from the
+same counts as the rate.
+
+```json
+"precision": 0.75,
+"confidence_95": {"method": "wilson", "precision": [0.300642, 0.954413], ...}
+```
+
+Wilson rather than the textbook normal interval because fraud rates sit at the edges: at
+18/18 the normal interval is exactly `[1, 1]`, while Wilson says `[0.824, 1]`. An interval
+is `null` exactly when its rate is (nothing flagged, no fraud). Each treats its denominator
+as fixed and rows as independent, which payments from one account are not, so it is a floor
+on the uncertainty, not a guarantee (`fraud_engine.evaluation.wilson_interval`).
+
 ### Probability calibration (Brier, reliability bins)
 
 Ranking metrics don't say whether a score of 0.7 means "70% fraud". Both models are fit
@@ -723,6 +809,47 @@ The component diagram is at the top, in [Start here](#start-here). Request seque
 training pipeline, scoring, CI/CD and scaling notes are in
 [docs/architecture.md](docs/architecture.md).
 
+## Documentation
+
+Every page in [`docs/`](docs/), grouped by the question it answers. A test fails if a new
+page is not listed here.
+
+**Design and contracts**
+
+- [Architecture](docs/architecture.md): components, request sequences, training pipeline, scaling notes
+- [ADR-001: separate pre-authorisation feature contract](docs/adr-001-preauthorisation-contract.md): why v2 exists and what it must not read
+- [Decision-time contract](docs/decision-time-contract.md): which inputs exist before authorisation, field by field
+- [Pre-authorisation v2](docs/preauthorisation-v2.md): `POST /v2/score` request, rulebook and error contract
+- [Contract audit](docs/preauth-contract-audit.md): the CI gate that fails if `/v2` code names a post-event field or label
+- [Request correlation](docs/request-correlation.md): how the untrusted `x-request-id` header is bounded
+- [Streaming consumer](docs/streaming.md): Kafka mode, at-least-once delivery, redelivery and rebalances
+
+**Data and leakage**
+
+- [PaySim dataset](docs/dataset-paysim.md): source, licence, schema and known artefacts
+- [Data-quality gate](docs/paysim-data-quality-gate.md): schema / row checks, the field grammar shared with the replay, and the SHA-256 pin
+- [Leakage-safe preprocessing](docs/leakage-safe-preprocessing.md): every leakage path and the control for it
+
+**Evaluation**
+
+- [Replay benchmark](docs/paysim-preauth-replay.md): v2 against a fixed amount baseline, value-weighted outcomes, run manifest
+- [Alert-budget evaluation](docs/alert-budget-evaluation.md): precision and recall at a fixed review capacity
+- [Partition-aware alert budgets](docs/holdout-alert-metrics.md): the same, per train / validation / test partition
+- [Tie-aware average precision](docs/average-precision.md): how AP is computed when scores tie
+- [Temporal holdout protocol](docs/temporal-holdout-protocol.md): point-in-time split planner with embargo
+- [Temporal holdout CLI](docs/holdout-cli.md): score a supplied holdout reproducibly from the command line
+- [Temporal evaluation windows](docs/temporal-evaluation-windows.md): purged chronological windows for later experiments
+- [Latency benchmark](docs/performance-benchmark.md): bounded local HTTP load probe
+
+**Operations and risk**
+
+- [Local setup](docs/local-setup.md): from a bare machine to a scoring API on macOS, Linux or Windows
+- [CI/CD](docs/cicd.md): branches, gates, deploy semantics and revision verification
+- [Model artifact integrity](docs/model-artifact-integrity.md): what the SHA-256 pin does and does not protect
+- [Threat model](docs/threat-model.md): assets, trust boundaries, abuse cases and controls
+- [Operational risk register](docs/operational-risk-register.md): input integrity, known limitations and release gates
+- [Incident response](docs/incident-response.md): severity, triage, rollback and evidence
+
 ## Testing
 
 ```bash
@@ -740,10 +867,12 @@ make audit-contract   # nothing behind /v2 may name a post-event field or label
 | `test_state_redis_async.py` | Async Redis velocity client (`redis.asyncio`, fakeredis): byte-identical keys and snapshots vs the sync client (Lua and `WATCH`), interleaved sync/async writers sharing state, atomic concurrent bursts, `WATCH` retries/give-up, engine async path == sync path, `FRE_SCORE_EXECUTION=async` API (replay, `409`, in-flight duplicate claimed off the loop, claim released on failure, fail-fast without Redis) |
 | `test_score_execution.py` | `FRE_SCORE_EXECUTION`: mode resolution from the live backends, scoring on/off the event loop, identical responses inline vs threadpool, in-flight duplicates waiting off the loop, fail-fast `inline` + Redis |
 | `test_readiness.py` | `/ready`: Redis outage → `503` and recovery, only configured backends probed, no secrets in the body, `async` mode probing the `redis.asyncio` clients (an async-only outage still drains the replica), hung pings cut off at `FRE_READY_TIMEOUT_S`, pings concurrent, timeout validation |
+| `test_revision_verification.py` | Deployed-revision check: `/ready` reports `FRE_REVISION` (validated, lowercase, `null` when unset); the poller passes only on `200` + `ready` + the exact commit, keeps polling through stale, not-ready, missing, malformed and unreachable answers, stops at its deadline, never prints the URL or a non-SHA value; `smoke_test.sh` against a stub server on the old revision fails before scoring; CI/CD wiring |
 | `test_preauth_execution.py` | `FRE_SCORE_EXECUTION` for `POST /v2/score`: v2 velocity recorded on/off the loop per mode, `async` awaiting Redis with no worker-pool use, byte-identical v2 responses across inline / threadpool / async (memory and Redis idempotency), `v2:` namespace kept, `503` without idempotency, in-flight duplicates waiting off the loop, claims released on failure |
 | `test_idempotency_redis.py` | Shared idempotency (fakeredis): cross-replica replay and `409`, waiting duplicates, lease expiry/takeover, TTL, two API replicas recording velocity once |
 | `test_idempotency_redis_async.py` | Async Redis idempotency client (`redis.asyncio`, fakeredis): replays/conflicts across sync and async clients, byte-compatible entries, waiting duplicates that don't block the loop, lease takeover, `WATCH` retries/give-up, `FRE_SCORE_EXECUTION=async` + `FRE_IDEMPOTENCY_BACKEND=redis` API with no worker-pool use, async and threadpool replicas sharing replays, `503` on an in-flight duplicate |
 | `test_replay_fixture.py` | Committed synthetic fixture replayed through the real in-process `/v2` app: golden report byte-for-byte, fresh runs identical, only decision-time fields reach the endpoint, full redelivery replays without mutating velocity, same id + different payload → `409`, `--in-process` CLI |
+| `test_replay_outputs.py` | All-or-nothing replay outputs through the real `/v2` app and the CLI: a failure mid-run (final error, interrupt, bad row, unreachable API) leaves the previous event log and report byte-for-byte and no staging file; outputs appear only after the last row and match the golden; colliding `--output` / `--report` / dataset paths fail before anything is scored |
 | `test_baseline.py` | Amount baseline and paired comparison: threshold semantics, who-flagged-what counts, tied-score average precision vs scikit-learn, undefined metrics `null`, flipped labels and post-event columns never change either policy's flags |
 | `test_evaluation.py` | Shared outcome report: counts behind every rate, undefined vs zero, scikit-learn parity, single-class windows stay valid JSON |
 | `test_showcase_docs.py` | README replay results match the golden report; README and architecture doc share one diagram |
@@ -765,7 +894,7 @@ make audit-contract   # nothing behind /v2 may name a post-event field or label
 | `test_outcomes.py` | Delayed-label join: matched/unknown/duplicate, bounded buffers, rolling precision/recall, `/v1/labels`, labels never change later scores |
 | `test_feedback.py` | Feedback log: record round-trip and contract validation, time-ordered deduped dataset without metadata, best-effort writes, logged vector equals the online features end to end |
 | `test_train_feedback.py` | Feedback retraining: deduped time-ordered frame without ids, temporal split + embargo + leakage checks, served score as baseline only, candidate loads as a shadow model, CLI guards |
-| `test_promote.py` | Promotion gate: default window equals the candidate's unseen test window, overlap with training data is a `LeakageError`, better candidate passes / worse fails with reasons, tolerances, labels never change scores, thin evidence refused, CLI exit codes + report |
+| `test_promote.py` | Promotion gate: default window equals the candidate's unseen test window, overlap with training data is a `LeakageError`, better candidate passes / worse fails with reasons, tolerances, labels never change scores, thin evidence refused (`InsufficientEvidenceError`), CLI exit codes + report; bad artifacts, logs and digest pins exit 2 without a traceback, never as a verdict; report names both artifacts by SHA-256 |
 | `test_feature_drift.py` | Quantile binning, feature reference round-trip and `FEATURE_NAMES` guard, monitor pinpoints the moved input, engine observer hook, `/metrics` export, label-independent reference from the training window |
 
 ## Docker
@@ -795,7 +924,9 @@ feature/*  ──PR──▶  v1  ──promote──▶  staging  ──promote
 - **CD** (`cd.yml`): reuses CI as a gate, pushes to GitHub Container Registry, deploys to
   the matching GitHub environment, runs a post-deploy smoke test, and creates a release on prod.
   A run with no deploy target says **publish only, NOT deployed** (or fails, with
-  `DEPLOY_REQUIRED=true`); a real deploy is green only if its smoke test passes.
+  `DEPLOY_REQUIRED=true`); a real deploy is green only if its smoke test passes, and the
+  smoke test first waits (bounded) for `/ready` to report the deployed commit, so a rollout
+  still serving the previous revision fails ([revision verification](docs/cicd.md#deployed-revision-verification)).
 - **Promote** (`promote.yml`): manual button that opens `v1 → staging` or `staging → prod` PRs.
 
 The one-time GitHub settings (environments, approvals, branch protection, deploy webhook)
@@ -818,6 +949,7 @@ are in [docs/cicd.md](docs/cicd.md).
 | `FRE_MAX_BODY_BYTES` | `2097152` | Max request body (bytes), enforced before JSON parsing: oversized `Content-Length` or streamed bodies get `413`, malformed `Content-Length` gets `400`. Must fit a full batch (~300 B per transaction) |
 | `FRE_ENVIRONMENT` | `local` | Reported by `/ready` |
 | `FRE_READY_TIMEOUT_S` | `2` | Upper bound (seconds, finite, > 0) on each dependency ping made by `/ready`; a backend slower than this is reported as `error: TimeoutError` and the probe answers `503`. Keep it below the load balancer's probe timeout |
+| `FRE_REVISION` | unset (`null` on `/ready`) | Git commit SHA the running image was built from (7–64 hex characters); the Dockerfile sets it from the `GIT_SHA` build arg. `/ready` reports it as `revision`, and CD waits for it to equal the deployed commit ([revision verification](docs/cicd.md#deployed-revision-verification)) |
 | `FRE_VELOCITY_BACKEND` | `memory` | `memory` (per process) or `redis` (shared across replicas; needs the `redis` extra) |
 | `FRE_REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL for the `redis` backend |
 | `FRE_REDIS_KEY_PREFIX` | `fre:velocity` | Namespace for velocity keys in Redis |
@@ -852,6 +984,10 @@ either as a usage error (exit status 2). Blank values mean the default.
 ├── src/fraud_engine/
 │   ├── api.py             FastAPI app (create_app factory)
 │   ├── auth.py            Optional API-key auth middleware (score / labels scopes)
+│   ├── limits.py          Request body size limit, enforced before JSON parsing
+│   ├── request_id.py      Pure ASGI middleware: x-request-id on every response
+│   ├── request_ids.py     Validation of the untrusted x-request-id header
+│   ├── http_metrics.py    HTTP response metrics by route template and status
 │   ├── scoring.py         RiskEngine: features → rules → model → decision
 │   ├── features.py        Shared online/offline feature code
 │   ├── state.py           Point-in-time VelocityStore + backend factory
@@ -862,13 +998,24 @@ either as a usage error (exit status 2). Blank values mean the default.
 │   ├── idempotency_redis.py  Shared Redis idempotency store (optional extra)
 │   ├── idempotency_redis_async.py  redis.asyncio idempotency client (FRE_SCORE_EXECUTION=async)
 │   ├── rules.py           Retrospective rulebook R001–R008
+│   ├── preauth.py         Pre-authorisation feature contract (fields known before authorisation)
 │   ├── preauth_rules.py   Decision-time v2 rulebook P001–P006
 │   ├── model.py           Pure-Python logistic baseline + exact explanations
 │   ├── trees.py           Pure-Python gradient-boosted trees + exact TreeSHAP
 │   ├── artifacts.py       Model artifact loader (dispatch on model_type)
+│   ├── stream.py          Streaming consumer (Kafka / JSONL), dead letters, rebalance hooks
+│   ├── paysim_audit.py    PaySim data-quality gate + SHA-256 / size pin
+│   ├── paysim_fields.py   One strict PaySim cell grammar for the gate and the replay
 │   ├── preprocessing.py   Leakage-safe PaySim pipeline + checks
 │   ├── train.py           Training CLI
 │   ├── evaluation.py      Shared offline metrics: counts + rates, undefined = null
+│   ├── calibration.py     Brier score, ECE and reliability bins on the test window
+│   ├── thresholds.py      Review / block thresholds chosen from an alert budget on validation
+│   ├── alert_budget.py    Precision / recall at a fixed review capacity
+│   ├── average_precision.py  Tie-aware average precision
+│   ├── temporal_holdout.py   Point-in-time split planner with embargo
+│   ├── holdout_metrics.py    Per-partition alert-budget metrics on a holdout
+│   ├── holdout_cli.py     CLI: evaluate supplied scores on a temporal holdout
 │   ├── baseline.py        Fixed amount-threshold baseline the v2 replay is compared with
 │   ├── promote.py         Offline promotion gate: candidate vs live on labelled feedback
 │   ├── synthetic.py       PaySim-shaped generator for CI
@@ -881,7 +1028,15 @@ either as a usage error (exit status 2). Blank values mean the default.
 │   └── config.py          FRE_* settings
 ├── tests/                 Unit, leakage and API tests
 ├── docs/                  Dataset, leakage plan, architecture, CI/CD
-├── scripts/               Smoke test, v2 replay, contract audit, latency benchmark, sample payloads
+├── scripts/
+│   ├── replay_paysim_preauth.py  Chronological v2 replay + baseline comparison report
+│   ├── audit_preauth_contract.py Release gate: /v2 code must not name post-event fields
+│   ├── temporal_windows.py       Purged chronological evaluation windows
+│   ├── latency_benchmark.py      Bounded local HTTP load probe
+│   ├── deploy.sh                 CD deploy step: deployed or publish-only, never silent
+│   ├── wait_for_revision.py      Poll /ready until the expected revision serves
+│   ├── smoke_test.sh             Smoke-test a running API
+│   └── sample_*.json             Sample v1 / v2 payloads
 ├── .github/workflows/     ci.yml, cd.yml, promote.yml
 ├── Dockerfile, docker-compose.yml, Makefile, pyproject.toml
 └── data/, models/         Git-ignored (dataset + artifacts)
@@ -908,6 +1063,7 @@ either as a usage error (exit status 2). Blank values mean the default.
   - [x] Capture: served features joined to delayed labels in a JSONL log (`FRE_FEEDBACK_LOG_PATH`, `read_feedback` / `feedback_dataset`)
   - [x] Retrain from the feedback log (`train --feedback`) and deploy the result as a shadow model (`FRE_SHADOW_MODEL_PATH`)
   - [x] Promotion gate: candidate vs live on the unseen, labelled tail of the feedback log (`python -m fraud_engine.promote`, exit code = verdict)
+    - [x] Fail-closed gate semantics: exit `1` only for FAIL / too little evidence (`InsufficientEvidenceError`); missing, malformed or digest-mismatched artifacts, a corrupt feedback log or an artifact without a recorded split exit `2` with one error line instead of a traceback read as a verdict; optional digest pins and the scored artifacts' SHA-256 in the report (`--live-sha256`, `--candidate-sha256`, `artifacts`)
 - [x] Fail-fast configuration: unparseable `FRE_*` values name the variable (`ConfigError`), `FRE_HIGH_AMOUNT_THRESHOLD` is range-checked at startup instead of failing every `/v2/score` request, and the stream CLI exits 2 with a usage error instead of a traceback
 - [x] Request body size limit enforced before JSON parsing (`FRE_MAX_BODY_BYTES`, `413` / `400`)
 - [x] Bounded in-memory velocity state: idle account keys evicted once outside the window, snapshot-exact (`fre_velocity_keys`, `fre_velocity_evicted_keys_total`)
@@ -921,11 +1077,19 @@ either as a usage error (exit status 2). Blank values mean the default.
   - [x] Decision-time contract gate: CI follows every call from the `/v2/*` handlers and fails if any code names a post-event field or label, with the call path (`make audit-contract`; the earlier audit covered v1 only and missed attribute reads)
   - [x] Reproducible replay run manifest: dataset SHA-256 / size / step range, replay parameters, served rulebook digest, model versions and git revision in the PaySim replay report, no timestamps or secrets ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 1)
   - [x] Fixture-backed integration through the real app: committed synthetic fixture, `--in-process` replay against a fresh `/v2` app with isolated state (`make replay-fixture`), golden report checked byte-for-byte in CI, redelivery and `409` conflict through the served path ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 2)
+  - [x] All-or-nothing replay outputs: the event log and report are staged beside their targets and renamed into place only after the last row (report last), so a failed or interrupted rerun leaves the previous run's files untouched and no partial log; an `--output` / `--report` that resolves to the dataset or to each other fails before anything is scored (`staged_output`, `check_output_paths`)
   - [x] Explicit transport-failure semantics for the replay: bounded retries with backoff on `429`/`502`/`503`/`504`, connection errors and timeouts, resending the identical payload so idempotency absorbs a lost-after-commit response; other errors and exhausted retries fail closed with no report (`--max-attempts`, `--retry-backoff`, `--timeout`, `manifest.replay.retry`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), slice 3)
   - [x] Value-weighted outcomes in the replay report: fraud value flagged / missed (`value_recall`) and legitimate value held up (`legitimate_value_flag_rate`, the customer-friction cost) with payment counts, overall, per transaction type and for the baseline; exact decimal sums (`value_report`, `value`)
   - [x] Decision-time baseline comparison in the replay report: one fixed amount rule on the same payments, counts of fraud and legitimate payments flagged by both / either / neither policy, and tie-aware average precision overall and per transaction type (`--baseline-amount`, `baseline_comparison`) ([#77](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/77), baseline slice)
+- [x] Decision-tier outcomes in the replay report: payments, share, fraud rate (precision for REVIEW / BLOCK, false omission rate for APPROVE) and fraud / legitimate value inside each of APPROVE, REVIEW and BLOCK, with Wilson intervals, so the hard-decline tier is no longer hidden inside "flagged" (`by_decision`, `decision_tier_report`)
+- [x] Per-rule attribution in the replay report: for each v2 rule, firings and fire rate, fraud among its firings (hit precision), share of all fraud and fraud value it touched, and its APPROVE / REVIEW / BLOCK split, with Wilson intervals; the replay fails closed on missing or malformed `rule_hits` or a rule outside the pinned rulebook, and the event log records each row's `rule_codes` (`by_rule`, `rule_attribution_report`)
+- [x] Value-weighted and per-transaction-type outcomes in the training report, matching the replay report's contract: fraud value flagged / legitimate value held up and every metric per type, for the model and the rules-only baseline; raw `amount` / `type` carried as evaluation-only frame columns that `leakage_checks` refuses as features (`value`, `by_transaction_type`, `EVAL_COLUMNS`)
+- [x] Time-slice stability in the replay report: counts, rates, Wilson intervals and value outcomes per window of `--slice-steps` steps (default one simulated day), empty windows listed, and the lowest / highest defined precision, recall and review rate across windows with where they occurred (`by_time_slice`, `time_slice_report`; the time-slice stability item of [ADR-001](docs/adr-001-preauthorisation-contract.md#migration-acceptance-criteria))
+- [x] Uncertainty beside every rate: 95% Wilson score intervals for prevalence, review rate, precision and recall in training metrics and the replay report (policy, baseline, per type), `null` exactly when the rate is (`confidence_95`, `wilson_interval`; the uncertainty part of [#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96)'s report spec, which needs no dataset)
+- [x] Operating points in the replay report: for every distinct observed `risk_score`, what "flag if score ≥ threshold" would have done (counts, rates, Wilson intervals and value outcomes, ties never split), with the cut-off that reproduces the served decisions marked, counted in one sorted pass (`operating_points`, `operating_point_report`)
 - [ ] Full-dataset PaySim benchmark of the v2 pre-authorisation policy ([#96](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/96); needs the Kaggle download, which CI and the daily runs do not have)
   - [x] Dataset provenance pin: the data-quality audit hashes the exact bytes it parses in the same pass and records `dataset.sha256` / `size_bytes` (same convention as the replay manifest); `--expect-sha256` / `--expect-size` (`make audit-paysim PAYSIM_SHA256=…`) fail closed with exit 2 on a different download, a truncated file or an edited copy, reported as the wrong file rather than as its first odd row (`DatasetProvenanceError`)
+  - [x] One field grammar for the gate and the replay: `step`, money and label cells are parsed by one strict definition, so the gate and the replay accept and refuse exactly the same cells and every accepted cell reads as the same number in pandas (training); `1_000`, `+5`, ` 12` and non-ASCII digits, which `float()` / `int()` took, now fail at the gate instead of later in training or silently in the replay (`fraud_engine.paysim_fields`)
 - [x] Overflow-safe numerics: features saturate at `±float max` so schema-valid near-max amounts/balances (or a velocity window summing past it) can't make an account or destination return `500`; artifacts that can overflow the log-odds are rejected at load, runtime overflow fails closed
 - [x] Model artifact integrity pinning: SHA-256 verified on the exact loaded bytes, fail-fast on mismatch, digest on `/ready` (`FRE_MODEL_SHA256`, `FRE_SHADOW_MODEL_SHA256`)
 - [x] HTTP response metrics for every status, including pre-handler rejections, with bounded route-template labels (`fre_http_responses_total{route,status}`, `fre_http_request_duration_ms{route}`)
@@ -938,7 +1102,9 @@ either as a usage error (exit status 2). Blank values mean the default.
       - [x] Idempotency: `AsyncRedisIdempotencyStore` (`redis.asyncio`, same entries/lease/token CAS as the blocking client, shared counters), so `async` also covers `FRE_IDEMPOTENCY_BACKEND=redis` with no worker-pool hop
   - [x] Same execution modes for `/v2/score`: pre-authorisation scoring inline on the loop with in-memory state, awaited on `redis.asyncio` clients with `FRE_SCORE_EXECUTION=async` (same `v2:` namespaces, idempotency and `409`/`503` contract)
   - [x] Single-round-trip Redis velocity update (Lua script instead of `WATCH`/`MULTI` retries; `FRE_REDIS_VELOCITY_ATOMIC=lua|watch`)
+- [x] Reviewer navigation kept honest by tests: a [documentation map](#documentation) listing every page in `docs/`, a project layout naming every module and script, and a check that every relative link and heading anchor in the README and `docs/` resolves (`tests/test_showcase_docs.py`)
 - [x] Fail-closed CD deploy semantics ([#99](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/99)): a run without a deploy target is labelled publish-only (or fails with `DEPLOY_REQUIRED=true`), a webhook without a health-check URL is refused before deploying, a real deploy must pass its smoke test, the webhook URL never reaches logs or argv (`scripts/deploy.sh`); `actionlint` + `shellcheck` in CI
+  - [x] Deployed-revision verification ([#102](https://github.com/Csaf111/realtime-fraud-risk-engine/issues/102)): the image bakes its commit into `FRE_REVISION`, `/ready` reports it as `revision`, and the post-deploy smoke test polls `/ready` with a bounded timeout until that exact commit is serving and ready, so an asynchronous rollout still on the previous revision fails the deploy instead of passing on the old service; same check in staging, production and the CI Docker job (`scripts/wait_for_revision.py`, `ROLLOUT_TIMEOUT_S`)
 
 ## Acknowledgements
 

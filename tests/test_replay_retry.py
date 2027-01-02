@@ -37,7 +37,7 @@ GOLDEN_PATH = FIXTURE_PATH.with_name("paysim_preauth_fixture.report.json")
 KEY = b"fixture-only-pseudonymisation-key-not-a-secret"
 CODE = {"revision": None, "dirty": None}
 PAYLOAD = {"transaction_id": "paysim-000000000002", "amount": 1.0}
-OK = {"decision": "APPROVE", "risk_score": 0.0, "model_version": "preauth-v2"}
+OK = {"decision": "APPROVE", "risk_score": 0.0, "model_version": "preauth-v2", "rule_hits": []}
 
 
 class Sleeps(list[float]):

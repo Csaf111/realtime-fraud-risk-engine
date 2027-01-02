@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass, field
 
 from .artifacts import normalize_sha256
@@ -59,6 +60,9 @@ IDEMPOTENCY_BACKENDS = frozenset({"memory", "redis"})
 REDIS_VELOCITY_ATOMIC_MODES = frozenset({"lua", "watch"})
 EXPLAIN_MODES = frozenset({"all", "flagged"})
 SCORE_EXECUTION_MODES = frozenset({"async", "auto", "inline", "threadpool"})
+# FRE_REVISION: the Git commit the running image was built from, reported on /ready so a
+# deploy can verify which revision is actually serving (scripts/wait_for_revision.py).
+REVISION_PATTERN = re.compile(r"[0-9a-f]{7,64}")
 
 
 @dataclass(frozen=True)
@@ -144,6 +148,11 @@ class Settings:
         ready_timeout_s: upper bound, in seconds, on each dependency ping made by
             ``GET /ready``. A backend that doesn't answer in time is reported as
             ``error: TimeoutError`` (``503``) instead of hanging the probe.
+        revision: Git commit SHA the running image was built from (``FRE_REVISION``; the
+            Dockerfile bakes it in from the ``GIT_SHA`` build arg). Reported on ``/ready``
+            so CD can wait until the deployed commit is actually serving instead of
+            health-checking the previous revision mid-rollout. 7-64 hex characters,
+            normalised to lowercase; ``None`` (unset) reports ``null``.
     """
 
     review_threshold: float = 0.5
@@ -179,6 +188,7 @@ class Settings:
     explain_mode: str = "all"
     score_execution: str = "auto"
     ready_timeout_s: float = 2.0
+    revision: str | None = None
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.review_threshold <= self.block_threshold <= 1.0:
@@ -233,6 +243,13 @@ class Settings:
             raise ValueError(f"score_execution must be one of {sorted(SCORE_EXECUTION_MODES)}")
         if not (math.isfinite(self.ready_timeout_s) and self.ready_timeout_s > 0):
             raise ValueError("ready_timeout_s must be a finite number > 0")
+        if self.revision is not None:
+            revision = self.revision.strip().lower()
+            if not REVISION_PATTERN.fullmatch(revision):
+                raise ValueError(
+                    "revision (FRE_REVISION) must be a 7-64 character hex Git commit SHA"
+                )
+            object.__setattr__(self, "revision", revision)  # frozen dataclass
         validate_keys("api_keys", self.api_keys)
         validate_keys("label_api_keys", self.label_api_keys)
         self._check_pin("model_sha256", "model_path")
@@ -286,4 +303,5 @@ class Settings:
             explain_mode=(os.getenv("FRE_EXPLAIN_MODE") or "all").strip().lower(),
             score_execution=(os.getenv("FRE_SCORE_EXECUTION") or "auto").strip().lower(),
             ready_timeout_s=_float("FRE_READY_TIMEOUT_S", 2.0),
+            revision=(os.getenv("FRE_REVISION") or "").strip() or None,
         )

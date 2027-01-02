@@ -18,7 +18,9 @@ The tool does **not** send `isFraud`, `isFlaggedFraud`, `newbalanceOrig`, or
 `newbalanceDest`. The `isFraud` outcome is read only after the scoring response and is
 used solely for offline evaluation. The replay fails closed if rows move backwards in
 `step`, required columns are absent, numeric values are invalid, or transaction types are
-unknown.
+unknown. Cells are parsed with the [data-quality gate's field grammar](paysim-data-quality-gate.md#field-grammar-shared-with-the-replay)
+(`fraud_engine.paysim_fields`), so the replay accepts exactly the `step`, money and `isFraud`
+spellings the gate accepts: `+5`, ` 5`, `1_000` or non-ASCII digits fail both.
 
 PaySim's `oldbalanceOrg` is a simulated pre-event balance. It is not a guarantee of
 freshness, reservation semantics, or authoritative ledger availability in a real payment
@@ -113,7 +115,8 @@ API's idempotency then returns the original decision (`X-Idempotent-Replay: true
 recording velocity a second time. Retries are bounded by `--max-attempts` (default 3, i.e.
 up to two retries; `1` disables them) with exponential backoff starting at
 `--retry-backoff` seconds (default 0.5: 0.5 s, 1 s, ...). When the attempts run out the
-replay **fails closed**: it exits non-zero and writes no report. It never skips a row,
+replay **fails closed**: it exits non-zero and publishes neither a report nor an event log
+(see [all-or-nothing outputs](#all-or-nothing-outputs)). It never skips a row,
 because a gap would silently change both the order-dependent velocity history of every
 later transaction and the evaluated sample.
 
@@ -124,14 +127,44 @@ pins this through the real `/v2` app: responses lost *after* the app committed t
 rows inside the P005 burst and P006 fan-in windows) are retried and the report and events are
 byte-identical to the golden; outages longer than the policy and `409` conflicts fail the run.
 
+## All-or-nothing outputs
+
+A replay either publishes a complete event log *and* its report, or changes nothing on disk.
+While it runs, events are written to a hidden staging file beside `--output`
+(`.<name>.<pid>.partial`); the report is staged beside `--report` once every row has been
+scored. Both are then renamed into place with `os.replace` (atomic on one filesystem), the
+event log first and the report last, so a new report always sits beside the event log it
+describes. Any failure (an exhausted retry, a `409`, an invalid response or row, a rule
+outside the pinned rulebook, Ctrl-C) deletes the staging files and exits non-zero, leaving
+the previous run's files exactly as they were: a failed rerun can neither truncate a good
+report nor leave a half-written event log that disagrees with it. Before this, the event log
+was opened in place, so a failure on row 10 replaced the last good log with nine rows.
+
+Paths that would clobber each other fail before the rulebook is fetched or anything is
+scored: `--output` or `--report` resolving to the input dataset (which the rename would
+overwrite), or `--output` and `--report` resolving to one file. Staging files are created
+exclusively, so an unexplained leftover one (from a `SIGKILL`) is never silently reused.
+`tests/test_replay_outputs.py` pins this through the real `/v2` app and the CLI.
+
 ## Outputs and interpretation
 
-- `artifacts/preauth-replay.jsonl`: one scored row per successful API response.
+- `artifacts/preauth-replay.jsonl`: one scored row per successful API response, including the
+  `rule_codes` that fired (in response order).
 - `artifacts/preauth-replay-report.json`: overall decision counts, fraud prevalence, review rate,
   precision, recall and confusion matrix, plus the same metrics grouped independently by
   transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`), average precision
-  overall and per type, value-weighted outcomes overall and per type, the baseline comparison
-  and the run manifest described below.
+  overall and per type, value-weighted outcomes overall and per type, [decision-tier
+  outcomes](#decision-tiers), [per-rule attribution](#rule-attribution), [time-slice
+  stability](#time-slice-stability), [operating points](#operating-points), the baseline
+  comparison and the run manifest described below.
+- Every block with counts and rates (overall, each transaction type, and the baseline) also has
+  `confidence_95`: 95% Wilson score intervals `[lower, upper]` for `fraud_prevalence`,
+  `review_rate`, `precision` and `recall`, each `null` exactly when its rate is. On the
+  fixture, v2 precision 0.750 (3/4) has the interval `[0.301, 0.954]` and the baseline's
+  0.667 (2/3) has `[0.208, 0.939]`: almost the same range, which is the honest reading of
+  26 rows. The intervals assume independent rows and a fixed denominator, so on real data
+  with repeat accounts they understate the uncertainty
+  ([README](../README.md#confidence-intervals)).
 
 ## Baseline comparison
 
@@ -209,6 +242,160 @@ alarm is the largest legitimate payment, so by value it holds up almost everythi
 legitimate, which payment counts (1/20 for each policy) hide. As with the counts, this is
 what the hand-built fixture was shaped to show, not a performance claim.
 
+## Decision tiers
+
+Every metric above counts `REVIEW` and `BLOCK` alike as "flagged" (so the report's
+`review_rate` is really the flag rate). For a fraud team they are different costs: a
+`BLOCK` declines the customer at once, a `REVIEW` puts the payment in an analyst queue.
+`by_decision` (`fraud_engine.evaluation.decision_tier_report`) reports each tier on its own:
+
+| Field | Meaning |
+|---|---|
+| `payments`, `share` | Payments given this decision, and their share of all payments (for `BLOCK`, the hard-decline rate) |
+| `fraud_count`, `legitimate_count` | Fraud and legitimate payments in the tier |
+| `fraud_rate` | `fraud_count / payments`: the tier's precision for `REVIEW` and `BLOCK`, the share of approvals that were fraud (false omission rate) for `APPROVE`; `null` for an unused tier |
+| `fraud_value`, `legitimate_value` | Summed `amount` of each, exact decimal sums as in `value` |
+| `confidence_95` | Wilson intervals for `share` and `fraud_rate`, `null` exactly when the rate is |
+
+All three tiers are always present, so a run that never blocks still shows `BLOCK` with
+`payments: 0`. `REVIEW` plus `BLOCK` reconciles exactly with the confusion matrix and the
+`value` object (a test checks this). On the committed fixture:
+
+| Tier | Payments | Fraud in tier | Fraud value | Legitimate value |
+|---|---|---|---|---|
+| `BLOCK` | 1 (3.85%) | 1/1 | 1,025 | 0 |
+| `REVIEW` | 3 (11.54%) | 2/3 | 415,000 | 3,000 |
+| `APPROVE` | 22 (84.62%) | 3/22 | 1,555 | 260,523.59 |
+
+The single block is a 1,025 fraud caught by the balance and velocity rules (P003, P004,
+P006); the two high-value frauds land in review, so on this fixture analysts, not the hard
+decline, stand between the policy and almost all the fraud value. With 1 blocked payment the `BLOCK` precision interval is
+`[0.207, 1.0]`: the tier is exercised, not measured.
+
+## Rule attribution
+
+Fraud-operations teams tune a rules engine one rule at a time, so the report also asks of
+each rule: how often does it fire, how much of what it fires on is fraud, how much of all
+the fraud does it touch, and does it fire mostly on payments that are approved anyway?
+`by_rule` (`fraud_engine.evaluation.rule_attribution_report`) answers that per rule code,
+in the order of the rulebook pinned in the manifest, from the `rule_hits` in each
+`/v2/score` response:
+
+| Field | Meaning |
+|---|---|
+| `fired`, `fire_rate` | Payments the rule fired on, and their share of all payments |
+| `fraud_count`, `legitimate_count`, `fraud_rate` | Fraud and legitimate payments among its firings; `fraud_rate` is the rule's hit precision, `null` if it never fired |
+| `fraud_coverage` | Share of *all* fraud payments the rule fired on; `null` when there was no fraud |
+| `fraud_value`, `legitimate_value`, `fraud_value_coverage` | Summed `amount` of its firings, and their share of all fraud value (exact decimal sums as in `value`) |
+| `by_decision` | How many of its firings ended in `APPROVE`, `REVIEW` and `BLOCK` |
+| `confidence_95` | Wilson intervals for `fire_rate`, `fraud_rate` and `fraud_coverage`, `null` exactly when the rate is |
+
+Every rulebook rule is listed even if it never fired. The replay fails closed, with no
+report, if a response has a missing or malformed `rule_hits` list, names a rule twice, or
+fires a rule the pinned rulebook does not list (the served policy changed mid-run), and if
+the rulebook itself repeats a code. Rules add points, so firing is association, not cause:
+a rule present on a blocked payment did not necessarily decide it. On the committed
+fixture (`make replay-fixture`):
+
+| Rule | Fired | Fraud among firings | Fraud covered | Fraud value covered | APPROVE / REVIEW / BLOCK |
+|---|---|---|---|---|---|
+| P001 high-risk type | 16 (61.54%) | 0.312 (5/16; 95% CI 0.142–0.556) | 5/6 | 99.99% | 12 / 3 / 1 |
+| P002 high amount | 3 (11.54%) | 0.667 (2/3; 95% CI 0.208–0.939) | 2/6 | 99.38% | 1 / 2 / 0 |
+| P003 debit > balance | 2 (7.69%) | 0.500 (1/2; 95% CI 0.095–0.905) | 1/6 | 0.25% | 0 / 1 / 1 |
+| P004 ≥95% of balance | 5 (19.23%) | 0.600 (3/5; 95% CI 0.231–0.882) | 3/6 | 99.63% | 1 / 3 / 1 |
+| P005 origin velocity | 1 (3.85%) | 1.000 (1/1; 95% CI 0.207–1.000) | 1/6 | 0.12% | 1 / 0 / 0 |
+| P006 destination velocity | 1 (3.85%) | 1.000 (1/1; 95% CI 0.207–1.000) | 1/6 | 0.25% | 0 / 0 / 1 |
+
+P001 is the broadest rule (it fires on every TRANSFER / CASH_OUT) and 12 of its 16 firings
+end in APPROVE: on its own 15 points it only raises scores. P005's only firing is a fraud
+that is still approved (the fourth burst cash-out reaches 0.25), which is the kind of miss
+this view exists to surface. With 1 to 16 firings per rule, the intervals span most of
+`[0, 1]`: the fixture exercises every rule, it does not rank them.
+
+## Time-slice stability
+
+One precision or recall over a whole replay can hide a policy that works early in the sample
+and fails later: a fraud pattern that only appears mid-month, or velocity rules whose state is
+still warming up. `by_time_slice` (`fraud_engine.evaluation.time_slice_report`) splits the
+scored rows into consecutive windows of `--slice-steps` steps (default 24, one simulated day:
+a PaySim step is one hour), aligned to the first replayed step, and reports each window with
+the overall contract: counts, rates and Wilson intervals (`outcome_report`) plus
+value-weighted outcomes (`value`).
+
+| Field | Meaning |
+|---|---|
+| `slice_steps`, `alignment` | Window width, and that window `k` covers steps `first + k·slice_steps` to `first + (k+1)·slice_steps − 1` |
+| `slices[]` | `first_step`, `last_step`, then the same fields as the overall report (`transactions`, `fraud_prevalence`, `review_rate`, `precision`, `recall`, `confusion`, `confidence_95`) and `value` |
+| `stability.slices`, `empty_slices`, `slices_without_fraud` | How many windows, how many had no payments, how many had payments but no fraud |
+| `stability.precision` / `recall` / `review_rate` | Lowest and highest **defined** value across windows, the `first_step` of each, their `range`, and `slices_defined` |
+
+Every window between the first and last step is listed, empty ones included (rates `null`), so
+a gap in the data shows up instead of being skipped. A window with no fraud has no recall and
+is left out of the recall spread rather than counted as 0. The windows partition the run: their
+confusion cells and value sums add up to the overall ones. `step` is only used to group rows
+that were already scored; the width is recorded as `manifest.replay.slice_steps` and checked
+before the first request, so a bad value never costs a replay.
+
+The committed fixture spans steps 1–6, inside one day, so `make replay-fixture` reports a single
+window equal to the overall result. Narrow windows show what the section is for
+(`FRE_REPLAY_HMAC_KEY=fixture-only-pseudonymisation-key-not-a-secret python
+scripts/replay_paysim_preauth.py --in-process --slice-steps 3`):
+
+| Steps | Payments | Fraud | Flagged | Precision | Recall | Fraud value flagged |
+|---|---|---|---|---|---|---|
+| 1–3 | 16 | 4 | 3 | 1.000 (3/3; 95% CI 0.439–1.000) | 0.750 (3/4; 95% CI 0.301–0.954) | 99.76% |
+| 4–6 | 10 | 2 | 1 | 0.000 (0/1; 95% CI 0.000–0.793) | 0.000 (0/2; 95% CI 0.000–0.658) | 0.00% |
+
+The overall precision of 0.750 and recall of 0.500 are an average of a window where v2 catches
+three of four frauds with no false alarm and a window where it catches neither fraud and its
+one alert is wrong. On 10 to 16 payments the intervals overlap, so this is a demonstration of
+the view, not evidence of drift; on the full dataset, read windows through their intervals and
+counts, never their point estimates alone.
+
+## Operating points
+
+The served policy flags a payment when its `risk_score` reaches `FRE_REVIEW_THRESHOLD`; that is
+one point on a curve. Sizing an analyst queue needs the rest of it: raise the threshold and how
+much review load goes, and how much fraud (by count and by value) stops being caught?
+`operating_points` (`fraud_engine.evaluation.operating_point_report`) answers from the scores the
+replay already received, without re-scoring anything or touching the API's configuration.
+
+| Field | Meaning |
+|---|---|
+| `rule` | `flag when risk_score >= threshold` |
+| `points[]` | One per distinct observed score, highest first: `threshold`, `payments_at_threshold` (payments scoring exactly that), then the overall report's fields for "flag if score ≥ threshold" (`flagged_count`, `review_rate`, `precision`, `recall`, `confusion`, `confidence_95`) and `value` |
+| `points[].served_policy` | `true` on the one cut-off that flags exactly the payments the served policy flagged |
+| `served_policy_threshold`, `thresholds` | That cut-off's threshold (`null` if none reproduces the served decisions, e.g. nothing was flagged), and how many points there are |
+
+Each point flags a strict superset of the one above it, and ties are never split: a threshold
+cannot separate payments with the same score, so the curve only has points a policy could
+actually run at. The points are counted in one sorted pass, so the cost grows with the rows,
+not rows × thresholds; the v2 score is a capped sum of six fixed rule points, so there are at
+most 64 distinct values. Scores are heuristic queue priorities: a cut-off's precision
+is what it was on these rows, not a calibrated fraud probability, and choosing a threshold
+from the same rows you report it on overfits them. On the full dataset, pick the threshold on
+an earlier window and read its outcome on a later one.
+
+On the committed fixture (`make replay-fixture`), eight cut-offs:
+
+| Threshold | Flagged (review rate) | Precision | Recall | Fraud value flagged | Legitimate value flagged |
+|---|---|---|---|---|---|
+| 0.80 (served BLOCK) | 1 (3.85%) | 1.000 (1/1; 95% CI 0.207–1.000) | 0.167 (1/6; 95% CI 0.030–0.564) | 0.25% (1,025) | 0.00% (0) |
+| 0.65 | 2 (7.69%) | 0.500 (1/2; 95% CI 0.095–0.905) | 0.167 (1/6; 95% CI 0.030–0.564) | 0.25% (1,025) | 1.14% (3,000) |
+| **0.50 (served REVIEW)** | 4 (15.38%) | 0.750 (3/4; 95% CI 0.301–0.954) | 0.500 (3/6; 95% CI 0.188–0.812) | 99.63% (416,025) | 1.14% (3,000) |
+| 0.35 | 5 (19.23%) | 0.600 (3/5; 95% CI 0.231–0.882) | 0.500 (3/6; 95% CI 0.188–0.812) | 99.63% (416,025) | 2.05% (5,400) |
+| 0.30 | 6 (23.08%) | 0.500 (3/6; 95% CI 0.188–0.812) | 0.500 (3/6; 95% CI 0.188–0.812) | 99.63% (416,025) | 96.92% (255,400) |
+| 0.25 | 7 (26.92%) | 0.571 (4/7; 95% CI 0.250–0.842) | 0.667 (4/6; 95% CI 0.300–0.903) | 99.75% (416,525) | 96.92% (255,400) |
+| 0.15 | 16 (61.54%) | 0.312 (5/16; 95% CI 0.142–0.556) | 0.833 (5/6; 95% CI 0.436–0.970) | 99.99% (417,525) | 99.16% (261,300) |
+| 0.00 | 26 (100.00%) | 0.231 (6/26; 95% CI 0.110–0.421) | 1.000 (6/6; 95% CI 0.610–1.000) | 100.00% (417,580) | 100.00% (263,523.59) |
+
+The 0.50 row is the headline result and the 0.80 row is the BLOCK tier, as they must be
+(`tests/test_operating_points.py` checks both against the golden report). Lowering the
+threshold to 0.25 would catch a fourth fraud for three more alerts, but one of them is the
+250,000 legitimate payment, so legitimate value held up jumps from 1.1% to 96.9%: the count
+view and the value view of the same cut-off disagree. On 26 rows every interval overlaps its
+neighbours, so this shows the view, not a threshold recommendation.
+
 ## Run manifest
 
 Every report carries a `manifest` object recording exactly what the replay ran on, so a
@@ -217,7 +404,7 @@ result can be audited and reproduced later:
 | Section | Fields |
 |---|---|
 | `dataset` | `file_name`, `sha256` and `size_bytes` of the **whole** input file (even with `--limit`), `rows_scored`, `first_step` / `last_step` of the scored rows (`null` when nothing was scored) |
-| `replay` | `limit`, ordering rule, `transport`, `retry` policy (see above), `scoring_endpoint` (path only; host is deliberately omitted), `api_key_used` (boolean only), pseudonymisation scheme, `random_seed` (`null`: the replay uses no randomness), `deterministic` |
+| `replay` | `limit`, ordering rule, `transport`, `retry` policy (see above), `slice_steps` ([time-slice stability](#time-slice-stability)), `scoring_endpoint` (path only; host is deliberately omitted), `api_key_used` (boolean only), pseudonymisation scheme, `random_seed` (`null`: the replay uses no randomness), `deterministic` |
 | `service` | `rulebook_sha256` (SHA-256 of `GET /v2/rules` in canonical JSON), sorted `rule_codes`, and every `model_version` the API returned |
 | `code` | git `revision` and whether tracked files were modified (`dirty`); both `null` outside a git checkout. `--code-revision <sha>` records a revision explicitly (e.g. from an exported CI tree) |
 

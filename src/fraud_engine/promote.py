@@ -17,8 +17,26 @@ Examples:
         --candidate models/candidate.json --feedback data/feedback.jsonl \
         --max-pr-auc-drop 0.01 --report reports/promotion.json
 
-Exit code 0 means the candidate passed, 1 means it failed (or the evidence was too thin
-to decide), 2 is a usage error.
+    # Pin the exact artifacts that were reviewed (same digests as FRE_MODEL_SHA256)
+    python -m fraud_engine.promote --live models/baseline.json \
+        --candidate models/candidate.json --feedback data/feedback.jsonl \
+        --live-sha256 "$(sha256sum models/baseline.json | cut -d' ' -f1)" \
+        --candidate-sha256 "$(sha256sum models/candidate.json | cut -d' ' -f1)"
+
+Exit codes are the verdict, so automation can tell "do not promote" from "the gate could
+not run":
+
+* ``0`` PASS: the candidate is within tolerance of live on the unseen window.
+* ``1`` FAIL or BLOCKED: the candidate regressed, or the window holds too little labelled
+  evidence to decide (:class:`InsufficientEvidenceError`). Either way, do not promote.
+* ``2`` the gate could not run: bad arguments, a missing, unreadable, malformed or
+  digest-mismatched artifact, a missing or malformed feedback log, an artifact trained
+  from feedback that records no split, or a window overlapping a model's training data.
+  Printed as one ``error:`` line on stderr, never a traceback, and never reported as a
+  verdict on the candidate.
+
+The report names both artifacts by the SHA-256 of the exact bytes that were loaded and
+scored (``artifacts``), so a verdict can be tied to the files that earned it.
 
 Leakage guarantees:
 
@@ -48,13 +66,23 @@ from typing import Any
 
 import numpy as np
 
-from .artifacts import ScoringModel, load_model
+from .artifacts import ScoringModel, load_model_verified
 from .features import FEATURE_NAMES
 from .preprocessing import LABEL, LeakageError
 from .train import SERVED_SCORE, _metrics, feedback_frame
 
 EXIT_PASS = 0
 EXIT_FAIL = 1
+EXIT_USAGE = 2
+
+
+class InsufficientEvidenceError(ValueError):
+    """The window holds too little labelled evidence to decide; refuse rather than pass.
+
+    A ``ValueError`` subclass so existing callers keep working, but distinct from every
+    other ``ValueError`` the gate can meet (a malformed log, an artifact without a split),
+    which are input errors, not a verdict on the candidate.
+    """
 
 
 @dataclass(frozen=True)
@@ -124,7 +152,7 @@ def compare_on_feedback(
     window = frame[frame["step"] > after_step]
     positives = int(window[LABEL].sum()) if len(window) else 0
     if len(window) == 0 or positives < criteria.min_positives or positives == len(window):
-        raise ValueError(
+        raise InsufficientEvidenceError(
             f"not enough labelled evidence after step {after_step}: {len(window)} records, "
             f"{positives} fraud (need >= {criteria.min_positives} fraud and some legitimate)"
         )
@@ -182,6 +210,21 @@ def compare_on_feedback(
     }
 
 
+#: Everything loading an artifact or reading a feedback log can raise on bad input: a
+#: missing or unreadable file (``OSError``), undecodable or invalid JSON and digest
+#: mismatches (``ValueError`` subclasses), and missing or mistyped fields.
+_INPUT_ERRORS = (OSError, ValueError, KeyError, TypeError)
+
+
+def _load(role: str, path: str, expected_sha256: str | None) -> tuple[ScoringModel, str]:
+    """Load one artifact, naming its role in any error (the message never echoes content)."""
+    try:
+        return load_model_verified(path, expected_sha256)
+    except _INPUT_ERRORS as exc:
+        detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
+        raise ValueError(f"{role} model {path!r}: {detail}") from exc
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -189,6 +232,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--live", required=True, help="Live model artifact (FRE_MODEL_PATH)")
     ap.add_argument("--candidate", required=True, help="Candidate artifact (shadowed model)")
     ap.add_argument("--feedback", required=True, help="Feedback log (FRE_FEEDBACK_LOG_PATH)")
+    ap.add_argument(
+        "--live-sha256", default=None, help="Refuse to run unless the live artifact has this digest"
+    )
+    ap.add_argument(
+        "--candidate-sha256",
+        default=None,
+        help="Refuse to run unless the candidate artifact has this digest",
+    )
     ap.add_argument(
         "--after-step",
         type=int,
@@ -208,17 +259,24 @@ def main(argv: list[str] | None = None) -> int:
             max_recall_drop=a.max_recall_drop,
             min_positives=a.min_positives,
         )
+        live, live_sha256 = _load("live", a.live, a.live_sha256)
+        candidate, candidate_sha256 = _load("candidate", a.candidate, a.candidate_sha256)
     except ValueError as exc:
         ap.error(str(exc))
-    live = load_model(a.live)
-    candidate = load_model(a.candidate)
     try:
         report = compare_on_feedback(live, candidate, a.feedback, criteria, a.after_step)
-    except LeakageError as exc:  # grading a model on its own training data is a usage error
-        ap.error(str(exc))
-    except ValueError as exc:  # thin evidence: refuse to promote, but say why
+    except InsufficientEvidenceError as exc:  # thin evidence: refuse to promote, say why
         print(f"BLOCKED: {exc}")
         return EXIT_FAIL
+    except LeakageError as exc:  # grading a model on its own training data
+        ap.error(str(exc))
+    except _INPUT_ERRORS as exc:  # the gate could not run; this is not a verdict
+        detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
+        ap.error(f"cannot evaluate on feedback log {a.feedback!r}: {detail}")
+    report["artifacts"] = {
+        "live": {"path": Path(a.live).name, "sha256": live_sha256},
+        "candidate": {"path": Path(a.candidate).name, "sha256": candidate_sha256},
+    }
     text = json.dumps(report, indent=2)
     print(text)
     if a.report:

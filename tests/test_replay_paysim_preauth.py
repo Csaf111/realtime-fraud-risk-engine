@@ -144,7 +144,12 @@ class ReplayContractTests(unittest.TestCase):
                 )
                 self.assertNotIn("isFraud", payload)
                 self.assertNotIn("newbalanceOrig", payload)
-                return {"decision": "REVIEW", "risk_score": 0.6, "model_version": "rules-v2"}
+                return {
+                    "decision": "REVIEW",
+                    "risk_score": 0.6,
+                    "model_version": "rules-v2",
+                    "rule_hits": [{"code": "P01"}, {"code": "P02"}],
+                }
 
             with (
                 patch(
@@ -171,7 +176,7 @@ class ReplayContractTests(unittest.TestCase):
             with (
                 patch(
                     "scripts.replay_paysim_preauth.post_score",
-                    return_value={"decision": "APPROVE"},
+                    return_value={"decision": "APPROVE", "rule_hits": []},
                 ),
                 patch("scripts.replay_paysim_preauth.get_rulebook", return_value=RULEBOOK),
                 self.assertRaisesRegex(ValueError, "not ordered"),
@@ -188,6 +193,7 @@ class ScoreResponseContractTests(unittest.TestCase):
                         "decision": decision,
                         "risk_score": score,
                         "model_version": "preauth-v2",
+                        "rule_hits": [],
                     }
                     self.assertEqual(check_score_response(body), body)
 
@@ -254,7 +260,13 @@ class ReplayManifestTests(unittest.TestCase):
     def _run(self, limit=None, rulebook=RULEBOOK, api_key=None):
         def fake_score(endpoint, payload, key):
             decision = "REVIEW" if payload["type"] == "TRANSFER" else "APPROVE"
-            return {"decision": decision, "risk_score": 0.1, "model_version": "preauth-v2"}
+            hits = [{"code": "P01"}] if payload["type"] == "TRANSFER" else []
+            return {
+                "decision": decision,
+                "risk_score": 0.1,
+                "model_version": "preauth-v2",
+                "rule_hits": hits,
+            }
 
         output = Path(self.directory.name) / "events.jsonl"
         with (

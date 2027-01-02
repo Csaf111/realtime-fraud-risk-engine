@@ -7,12 +7,21 @@ from pathlib import Path
 
 import pytest
 
-from fraud_engine.artifacts import load_model
+from fraud_engine.artifacts import load_model, sha256_file
 from fraud_engine.features import FEATURE_NAMES
 from fraud_engine.feedback import FeedbackLog, FeedbackRecord
 from fraud_engine.model import LogisticBaseline
 from fraud_engine.preprocessing import LeakageError
-from fraud_engine.promote import GateCriteria, compare_on_feedback, main, training_horizon
+from fraud_engine.promote import (
+    EXIT_FAIL,
+    EXIT_PASS,
+    EXIT_USAGE,
+    GateCriteria,
+    InsufficientEvidenceError,
+    compare_on_feedback,
+    main,
+    training_horizon,
+)
 from fraud_engine.train import train_from_feedback
 
 from .test_train_feedback import _write_log
@@ -193,3 +202,121 @@ def test_cli_pass_fail_and_report(trained, tmp_path: Path, capsys):
     with pytest.raises(SystemExit) as exc:
         main([*fwd, "--after-step", "0"])
     assert exc.value.code == 2
+
+
+# --- Failure semantics: exit 2 means "the gate could not run", never a verdict ----------
+
+
+def _gate_args(live: Path, candidate: Path, feedback: Path) -> list[str]:
+    return ["--live", str(live), "--candidate", str(candidate), "--feedback", str(feedback)]
+
+
+def _usage_error(argv: list[str], capsys) -> str:
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    assert exc.value.code == EXIT_USAGE
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    assert "BLOCKED" not in captured.out and "FAIL:" not in captured.out
+    return captured.err
+
+
+def _thin_log(tmp_path: Path) -> Path:
+    log = FeedbackLog(tmp_path / "f.jsonl")
+    log.append(_rec("a", 1, is_fraud=True))
+    return log.path
+
+
+def test_thin_evidence_is_its_own_error_type(tmp_path: Path):
+    m = LogisticBaseline.load(_constant_model(tmp_path / "m.json"))
+    with pytest.raises(InsufficientEvidenceError):
+        compare_on_feedback(m, m, _thin_log(tmp_path))
+    assert issubclass(InsufficientEvidenceError, ValueError)  # older callers keep working
+
+
+@pytest.mark.parametrize("role", ["live", "candidate"])
+def test_missing_artifact_is_a_usage_error_naming_its_role(tmp_path: Path, capsys, role):
+    model = _constant_model(tmp_path / "m.json")
+    paths = {"live": model, "candidate": model, role: tmp_path / "missing.json"}
+    err = _usage_error(_gate_args(paths["live"], paths["candidate"], _thin_log(tmp_path)), capsys)
+    assert f"{role} model" in err and "missing.json" in err
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json",
+        json.dumps({"schema_version": "999"}),
+        json.dumps({"model_type": "mystery"}),
+        json.dumps({"schema_version": 1, "feature_names": []}),
+        "\xff",
+    ],
+    ids=["not-json", "wrong-schema", "unknown-type", "missing-fields", "not-utf8"],
+)
+def test_malformed_artifact_is_a_usage_error(tmp_path: Path, capsys, content: str):
+    good = _constant_model(tmp_path / "m.json")
+    bad = tmp_path / "bad.json"
+    bad.write_bytes(content.encode("latin-1"))
+    err = _usage_error(_gate_args(good, bad, _thin_log(tmp_path)), capsys)
+    assert "candidate model" in err
+
+
+def test_missing_or_malformed_feedback_log_is_a_usage_error(tmp_path: Path, capsys):
+    model = _constant_model(tmp_path / "m.json")
+    err = _usage_error(_gate_args(model, model, tmp_path / "nope.jsonl"), capsys)
+    assert "cannot evaluate on feedback log" in err and "nope.jsonl" in err
+
+    corrupt = tmp_path / "corrupt.jsonl"
+    corrupt.write_text('{"schema": 1}\nnot json\n')
+    err = _usage_error(_gate_args(model, model, corrupt), capsys)
+    assert "corrupt.jsonl:1" in err  # the reader's line number survives
+
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("")
+    assert "no records" in _usage_error(_gate_args(model, model, empty), capsys)
+
+
+def test_feedback_artifact_without_split_is_a_usage_error_not_blocked(tmp_path: Path, capsys):
+    path = _constant_model(tmp_path / "m.json")
+    raw = json.loads(path.read_text())
+    raw["metadata"] = {"metrics": {"source": "feedback"}}  # trained from feedback, no split
+    nosplit = tmp_path / "nosplit.json"
+    nosplit.write_text(json.dumps(raw))
+    err = _usage_error(_gate_args(path, nosplit, _thin_log(tmp_path)), capsys)
+    assert "records no split" in err
+
+
+def test_sha256_pins_are_enforced_and_digests_reported(tmp_path: Path, capsys):
+    model = _constant_model(tmp_path / "m.json")
+    digest = sha256_file(model)
+    log = _thin_log(tmp_path)
+    wrong = "0" * 64
+    for flag, role in (("--live-sha256", "live"), ("--candidate-sha256", "candidate")):
+        err = _usage_error([*_gate_args(model, model, log), flag, wrong], capsys)
+        assert f"{role} model" in err and digest in err and wrong in err
+    err = _usage_error([*_gate_args(model, model, log), "--live-sha256", "xyz"], capsys)
+    assert "live model" in err
+
+    # Correct pins (with the registry-style prefix) get past loading to the evidence check.
+    pinned = [
+        *_gate_args(model, model, log),
+        "--live-sha256",
+        digest,
+        "--candidate-sha256",
+        f"sha256:{digest.upper()}",
+    ]
+    assert main(pinned) == EXIT_FAIL
+    assert "BLOCKED" in capsys.readouterr().out
+
+
+@pytest.mark.slow
+def test_report_names_the_exact_artifacts_scored(trained, tmp_path: Path, capsys):
+    report = tmp_path / "promotion.json"
+    args = _gate_args(trained["const"], trained["candidate"], trained["log"])
+    assert main([*args, "--report", str(report)]) == EXIT_PASS
+    capsys.readouterr()
+    artifacts = json.loads(report.read_text())["artifacts"]
+    assert artifacts == {
+        "live": {"path": "const.json", "sha256": sha256_file(trained["const"])},
+        "candidate": {"path": "candidate.json", "sha256": sha256_file(trained["candidate"])},
+    }

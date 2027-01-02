@@ -12,6 +12,7 @@ from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from typing import Any, Protocol, runtime_checkable
 
+import anyio.to_thread
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.concurrency import run_in_threadpool
@@ -367,11 +368,19 @@ class _Pingable(Protocol):
 
 async def _ping(backend: _Pingable) -> None:
     """Ping one backend without blocking the event loop: a ``redis.asyncio`` client is
-    awaited on the loop, a blocking client is pinged in the worker pool."""
+    awaited on the loop, a blocking client is pinged in the worker pool.
+
+    The blocking ping is *abandoned* on cancellation (``abandon_on_cancel=True``): when
+    ``FRE_READY_TIMEOUT_S`` cancels it, the probe answers at once and the worker thread
+    finishes on its own (bounded by the client's socket timeout), its result ignored.
+    Starlette's ``run_in_threadpool`` does not abandon, so whether a hung blocking ping
+    held the probe until the thread returned depended on the installed anyio release
+    (anyio 4.17.0 does hold it); this pins the bound explicitly.
+    """
     if inspect.iscoroutinefunction(backend.ping):
         await backend.ping()
     else:
-        await run_in_threadpool(backend.ping)
+        await anyio.to_thread.run_sync(backend.ping, abandon_on_cancel=True)
 
 
 async def _probe(name: str, ping: Awaitable[None], timeout_s: float) -> str:
@@ -560,6 +569,9 @@ def create_app(
             "mode": eng.mode,
             "model_version": eng.model_version,
             "environment": settings.environment,
+            # Git commit the image was built from (FRE_REVISION), null when not set. CD
+            # polls this until it equals the commit it deployed (issue #102).
+            "revision": settings.revision,
             "score_execution": str(request.app.state.score_execution),
             "drift_reference": "loaded" if request.app.state.metrics.drift else "none",
             "feature_drift_reference": (
