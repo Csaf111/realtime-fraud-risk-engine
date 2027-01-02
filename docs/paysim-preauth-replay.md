@@ -155,8 +155,8 @@ exclusively, so an unexplained leftover one (from a `SIGKILL`) is never silently
   transaction type (`CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, `TRANSFER`), average precision
   overall and per type, value-weighted outcomes overall and per type, [decision-tier
   outcomes](#decision-tiers), [per-rule attribution](#rule-attribution), [time-slice
-  stability](#time-slice-stability), the baseline comparison and the run manifest described
-  below.
+  stability](#time-slice-stability), [operating points](#operating-points), the baseline
+  comparison and the run manifest described below.
 - Every block with counts and rates (overall, each transaction type, and the baseline) also has
   `confidence_95`: 95% Wilson score intervals `[lower, upper]` for `fraud_prevalence`,
   `review_rate`, `precision` and `recall`, each `null` exactly when its rate is. On the
@@ -351,6 +351,50 @@ three of four frauds with no false alarm and a window where it catches neither f
 one alert is wrong. On 10 to 16 payments the intervals overlap, so this is a demonstration of
 the view, not evidence of drift; on the full dataset, read windows through their intervals and
 counts, never their point estimates alone.
+
+## Operating points
+
+The served policy flags a payment when its `risk_score` reaches `FRE_REVIEW_THRESHOLD`; that is
+one point on a curve. Sizing an analyst queue needs the rest of it: raise the threshold and how
+much review load goes, and how much fraud (by count and by value) stops being caught?
+`operating_points` (`fraud_engine.evaluation.operating_point_report`) answers from the scores the
+replay already received, without re-scoring anything or touching the API's configuration.
+
+| Field | Meaning |
+|---|---|
+| `rule` | `flag when risk_score >= threshold` |
+| `points[]` | One per distinct observed score, highest first: `threshold`, `payments_at_threshold` (payments scoring exactly that), then the overall report's fields for "flag if score ≥ threshold" (`flagged_count`, `review_rate`, `precision`, `recall`, `confusion`, `confidence_95`) and `value` |
+| `points[].served_policy` | `true` on the one cut-off that flags exactly the payments the served policy flagged |
+| `served_policy_threshold`, `thresholds` | That cut-off's threshold (`null` if none reproduces the served decisions, e.g. nothing was flagged), and how many points there are |
+
+Each point flags a strict superset of the one above it, and ties are never split: a threshold
+cannot separate payments with the same score, so the curve only has points a policy could
+actually run at. The points are counted in one sorted pass, so the cost grows with the rows,
+not rows × thresholds; the v2 score is a capped sum of six fixed rule points, so there are at
+most 64 distinct values. Scores are heuristic queue priorities: a cut-off's precision
+is what it was on these rows, not a calibrated fraud probability, and choosing a threshold
+from the same rows you report it on overfits them. On the full dataset, pick the threshold on
+an earlier window and read its outcome on a later one.
+
+On the committed fixture (`make replay-fixture`), eight cut-offs:
+
+| Threshold | Flagged (review rate) | Precision | Recall | Fraud value flagged | Legitimate value flagged |
+|---|---|---|---|---|---|
+| 0.80 (served BLOCK) | 1 (3.85%) | 1.000 (1/1; 95% CI 0.207–1.000) | 0.167 (1/6; 95% CI 0.030–0.564) | 0.25% (1,025) | 0.00% (0) |
+| 0.65 | 2 (7.69%) | 0.500 (1/2; 95% CI 0.095–0.905) | 0.167 (1/6; 95% CI 0.030–0.564) | 0.25% (1,025) | 1.14% (3,000) |
+| **0.50 (served REVIEW)** | 4 (15.38%) | 0.750 (3/4; 95% CI 0.301–0.954) | 0.500 (3/6; 95% CI 0.188–0.812) | 99.63% (416,025) | 1.14% (3,000) |
+| 0.35 | 5 (19.23%) | 0.600 (3/5; 95% CI 0.231–0.882) | 0.500 (3/6; 95% CI 0.188–0.812) | 99.63% (416,025) | 2.05% (5,400) |
+| 0.30 | 6 (23.08%) | 0.500 (3/6; 95% CI 0.188–0.812) | 0.500 (3/6; 95% CI 0.188–0.812) | 99.63% (416,025) | 96.92% (255,400) |
+| 0.25 | 7 (26.92%) | 0.571 (4/7; 95% CI 0.250–0.842) | 0.667 (4/6; 95% CI 0.300–0.903) | 99.75% (416,525) | 96.92% (255,400) |
+| 0.15 | 16 (61.54%) | 0.312 (5/16; 95% CI 0.142–0.556) | 0.833 (5/6; 95% CI 0.436–0.970) | 99.99% (417,525) | 99.16% (261,300) |
+| 0.00 | 26 (100.00%) | 0.231 (6/26; 95% CI 0.110–0.421) | 1.000 (6/6; 95% CI 0.610–1.000) | 100.00% (417,580) | 100.00% (263,523.59) |
+
+The 0.50 row is the headline result and the 0.80 row is the BLOCK tier, as they must be
+(`tests/test_operating_points.py` checks both against the golden report). Lowering the
+threshold to 0.25 would catch a fourth fraud for three more alerts, but one of them is the
+250,000 legitimate payment, so legitimate value held up jumps from 1.1% to 96.9%: the count
+view and the value view of the same cut-off disagree. On 26 rows every interval overlaps its
+neighbours, so this shows the view, not a threshold recommendation.
 
 ## Run manifest
 

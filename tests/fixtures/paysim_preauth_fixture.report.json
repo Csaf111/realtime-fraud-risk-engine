@@ -383,6 +383,406 @@
       }
     }
   },
+  "operating_points": {
+    "rule": "flag when risk_score >= threshold",
+    "thresholds": 8,
+    "served_policy_threshold": 0.5,
+    "points": [
+      {
+        "threshold": 0.8,
+        "payments_at_threshold": 1,
+        "transactions": 26,
+        "fraud_prevalence": 0.23076923076923078,
+        "flagged_count": 1,
+        "review_rate": 0.038461538461538464,
+        "precision": 1.0,
+        "recall": 0.16666666666666666,
+        "confusion": {
+          "true_positive": 1,
+          "false_positive": 0,
+          "false_negative": 5,
+          "true_negative": 20
+        },
+        "confidence_95": {
+          "method": "wilson",
+          "fraud_prevalence": [
+            0.110338,
+            0.420516
+          ],
+          "review_rate": [
+            0.006822,
+            0.188928
+          ],
+          "precision": [
+            0.206549,
+            1.0
+          ],
+          "recall": [
+            0.030053,
+            0.563503
+          ]
+        },
+        "value": {
+          "fraud_count": 6,
+          "fraud_flagged_count": 1,
+          "fraud_value": 417580.0,
+          "fraud_value_flagged": 1025.0,
+          "fraud_value_missed": 416555.0,
+          "value_recall": 0.002454619474112745,
+          "legitimate_count": 20,
+          "legitimate_flagged_count": 0,
+          "legitimate_value": 263523.59,
+          "legitimate_value_flagged": 0.0,
+          "legitimate_value_flag_rate": 0.0
+        },
+        "served_policy": false
+      },
+      {
+        "threshold": 0.65,
+        "payments_at_threshold": 1,
+        "transactions": 26,
+        "fraud_prevalence": 0.23076923076923078,
+        "flagged_count": 2,
+        "review_rate": 0.07692307692307693,
+        "precision": 0.5,
+        "recall": 0.16666666666666666,
+        "confusion": {
+          "true_positive": 1,
+          "false_positive": 1,
+          "false_negative": 5,
+          "true_negative": 19
+        },
+        "confidence_95": {
+          "method": "wilson",
+          "fraud_prevalence": [
+            0.110338,
+            0.420516
+          ],
+          "review_rate": [
+            0.021355,
+            0.241416
+          ],
+          "precision": [
+            0.094531,
+            0.905469
+          ],
+          "recall": [
+            0.030053,
+            0.563503
+          ]
+        },
+        "value": {
+          "fraud_count": 6,
+          "fraud_flagged_count": 1,
+          "fraud_value": 417580.0,
+          "fraud_value_flagged": 1025.0,
+          "fraud_value_missed": 416555.0,
+          "value_recall": 0.002454619474112745,
+          "legitimate_count": 20,
+          "legitimate_flagged_count": 1,
+          "legitimate_value": 263523.59,
+          "legitimate_value_flagged": 3000.0,
+          "legitimate_value_flag_rate": 0.011384180065245771
+        },
+        "served_policy": false
+      },
+      {
+        "threshold": 0.5,
+        "payments_at_threshold": 2,
+        "transactions": 26,
+        "fraud_prevalence": 0.23076923076923078,
+        "flagged_count": 4,
+        "review_rate": 0.15384615384615385,
+        "precision": 0.75,
+        "recall": 0.5,
+        "confusion": {
+          "true_positive": 3,
+          "false_positive": 1,
+          "false_negative": 3,
+          "true_negative": 19
+        },
+        "confidence_95": {
+          "method": "wilson",
+          "fraud_prevalence": [
+            0.110338,
+            0.420516
+          ],
+          "review_rate": [
+            0.0615,
+            0.335312
+          ],
+          "precision": [
+            0.300642,
+            0.954413
+          ],
+          "recall": [
+            0.187616,
+            0.812384
+          ]
+        },
+        "value": {
+          "fraud_count": 6,
+          "fraud_flagged_count": 3,
+          "fraud_value": 417580.0,
+          "fraud_value_flagged": 416025.0,
+          "fraud_value_missed": 1555.0,
+          "value_recall": 0.996276162651468,
+          "legitimate_count": 20,
+          "legitimate_flagged_count": 1,
+          "legitimate_value": 263523.59,
+          "legitimate_value_flagged": 3000.0,
+          "legitimate_value_flag_rate": 0.011384180065245771
+        },
+        "served_policy": true
+      },
+      {
+        "threshold": 0.35,
+        "payments_at_threshold": 1,
+        "transactions": 26,
+        "fraud_prevalence": 0.23076923076923078,
+        "flagged_count": 5,
+        "review_rate": 0.19230769230769232,
+        "precision": 0.6,
+        "recall": 0.5,
+        "confusion": {
+          "true_positive": 3,
+          "false_positive": 2,
+          "false_negative": 3,
+          "true_negative": 18
+        },
+        "confidence_95": {
+          "method": "wilson",
+          "fraud_prevalence": [
+            0.110338,
+            0.420516
+          ],
+          "review_rate": [
+            0.085071,
+            0.378763
+          ],
+          "precision": [
+            0.230724,
+            0.882379
+          ],
+          "recall": [
+            0.187616,
+            0.812384
+          ]
+        },
+        "value": {
+          "fraud_count": 6,
+          "fraud_flagged_count": 3,
+          "fraud_value": 417580.0,
+          "fraud_value_flagged": 416025.0,
+          "fraud_value_missed": 1555.0,
+          "value_recall": 0.996276162651468,
+          "legitimate_count": 20,
+          "legitimate_flagged_count": 2,
+          "legitimate_value": 263523.59,
+          "legitimate_value_flagged": 5400.0,
+          "legitimate_value_flag_rate": 0.02049152411744239
+        },
+        "served_policy": false
+      },
+      {
+        "threshold": 0.3,
+        "payments_at_threshold": 1,
+        "transactions": 26,
+        "fraud_prevalence": 0.23076923076923078,
+        "flagged_count": 6,
+        "review_rate": 0.23076923076923078,
+        "precision": 0.5,
+        "recall": 0.5,
+        "confusion": {
+          "true_positive": 3,
+          "false_positive": 3,
+          "false_negative": 3,
+          "true_negative": 17
+        },
+        "confidence_95": {
+          "method": "wilson",
+          "fraud_prevalence": [
+            0.110338,
+            0.420516
+          ],
+          "review_rate": [
+            0.110338,
+            0.420516
+          ],
+          "precision": [
+            0.187616,
+            0.812384
+          ],
+          "recall": [
+            0.187616,
+            0.812384
+          ]
+        },
+        "value": {
+          "fraud_count": 6,
+          "fraud_flagged_count": 3,
+          "fraud_value": 417580.0,
+          "fraud_value_flagged": 416025.0,
+          "fraud_value_missed": 1555.0,
+          "value_recall": 0.996276162651468,
+          "legitimate_count": 20,
+          "legitimate_flagged_count": 3,
+          "legitimate_value": 263523.59,
+          "legitimate_value_flagged": 255400.0,
+          "legitimate_value_flag_rate": 0.9691731962212567
+        },
+        "served_policy": false
+      },
+      {
+        "threshold": 0.25,
+        "payments_at_threshold": 1,
+        "transactions": 26,
+        "fraud_prevalence": 0.23076923076923078,
+        "flagged_count": 7,
+        "review_rate": 0.2692307692307692,
+        "precision": 0.5714285714285714,
+        "recall": 0.6666666666666666,
+        "confusion": {
+          "true_positive": 4,
+          "false_positive": 3,
+          "false_negative": 2,
+          "true_negative": 17
+        },
+        "confidence_95": {
+          "method": "wilson",
+          "fraud_prevalence": [
+            0.110338,
+            0.420516
+          ],
+          "review_rate": [
+            0.137044,
+            0.46083
+          ],
+          "precision": [
+            0.250458,
+            0.84178
+          ],
+          "recall": [
+            0.299993,
+            0.903229
+          ]
+        },
+        "value": {
+          "fraud_count": 6,
+          "fraud_flagged_count": 4,
+          "fraud_value": 417580.0,
+          "fraud_value_flagged": 416525.0,
+          "fraud_value_missed": 1055.0,
+          "value_recall": 0.9974735380046937,
+          "legitimate_count": 20,
+          "legitimate_flagged_count": 3,
+          "legitimate_value": 263523.59,
+          "legitimate_value_flagged": 255400.0,
+          "legitimate_value_flag_rate": 0.9691731962212567
+        },
+        "served_policy": false
+      },
+      {
+        "threshold": 0.15,
+        "payments_at_threshold": 9,
+        "transactions": 26,
+        "fraud_prevalence": 0.23076923076923078,
+        "flagged_count": 16,
+        "review_rate": 0.6153846153846154,
+        "precision": 0.3125,
+        "recall": 0.8333333333333334,
+        "confusion": {
+          "true_positive": 5,
+          "false_positive": 11,
+          "false_negative": 1,
+          "true_negative": 9
+        },
+        "confidence_95": {
+          "method": "wilson",
+          "fraud_prevalence": [
+            0.110338,
+            0.420516
+          ],
+          "review_rate": [
+            0.425349,
+            0.775714
+          ],
+          "precision": [
+            0.141646,
+            0.555956
+          ],
+          "recall": [
+            0.436497,
+            0.969947
+          ]
+        },
+        "value": {
+          "fraud_count": 6,
+          "fraud_flagged_count": 5,
+          "fraud_value": 417580.0,
+          "fraud_value_flagged": 417525.0,
+          "fraud_value_missed": 55.0,
+          "value_recall": 0.9998682887111452,
+          "legitimate_count": 20,
+          "legitimate_flagged_count": 11,
+          "legitimate_value": 263523.59,
+          "legitimate_value_flagged": 261300.0,
+          "legitimate_value_flag_rate": 0.9915620836829068
+        },
+        "served_policy": false
+      },
+      {
+        "threshold": 0.0,
+        "payments_at_threshold": 10,
+        "transactions": 26,
+        "fraud_prevalence": 0.23076923076923078,
+        "flagged_count": 26,
+        "review_rate": 1.0,
+        "precision": 0.23076923076923078,
+        "recall": 1.0,
+        "confusion": {
+          "true_positive": 6,
+          "false_positive": 20,
+          "false_negative": 0,
+          "true_negative": 0
+        },
+        "confidence_95": {
+          "method": "wilson",
+          "fraud_prevalence": [
+            0.110338,
+            0.420516
+          ],
+          "review_rate": [
+            0.871271,
+            1.0
+          ],
+          "precision": [
+            0.110338,
+            0.420516
+          ],
+          "recall": [
+            0.609666,
+            1.0
+          ]
+        },
+        "value": {
+          "fraud_count": 6,
+          "fraud_flagged_count": 6,
+          "fraud_value": 417580.0,
+          "fraud_value_flagged": 417580.0,
+          "fraud_value_missed": 0.0,
+          "value_recall": 1.0,
+          "legitimate_count": 20,
+          "legitimate_flagged_count": 20,
+          "legitimate_value": 263523.59,
+          "legitimate_value_flagged": 263523.59,
+          "legitimate_value_flag_rate": 1.0
+        },
+        "served_policy": false
+      }
+    ],
+    "note": "One point per distinct observed score, highest first; counts at each point are cumulative. Scores are heuristic queue priorities, not calibrated probabilities."
+  },
   "by_transaction_type": {
     "CASH_IN": {
       "transactions": 2,
