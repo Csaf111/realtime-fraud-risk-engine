@@ -36,6 +36,7 @@ from fraud_engine.baseline import (
 from fraud_engine.evaluation import (
     DEFAULT_SLICE_STEPS,
     decision_tier_report,
+    operating_point_report,
     outcome_report,
     rule_attribution_report,
     time_slice_report,
@@ -683,6 +684,12 @@ def run(
                 )
             ),
             slice_steps,
+        )
+        report["operating_points"] = operating_point_report(
+            (label, score, flagged, amount)
+            for (label, flagged), score, amount in zip(
+                labels_and_flags, scores, amounts, strict=True
+            )
         )
         report["by_transaction_type"] = evaluate_by_type(labels_by_type)
         for txn_type, rows in rows_by_type.items():

@@ -97,6 +97,29 @@ def value_report(outcomes: Iterable[tuple[int, int, float]]) -> dict[str, Any]:
             if flagged:
                 legit_flagged += money
                 legit_flagged_n += 1
+    return _value_from_sums(
+        fraud_n,
+        fraud_flagged_n,
+        fraud,
+        fraud_flagged,
+        legit_n,
+        legit_flagged_n,
+        legit,
+        legit_flagged,
+    )
+
+
+def _value_from_sums(
+    fraud_n: int,
+    fraud_flagged_n: int,
+    fraud: Decimal,
+    fraud_flagged: Decimal,
+    legit_n: int,
+    legit_flagged_n: int,
+    legit: Decimal,
+    legit_flagged: Decimal,
+) -> dict[str, Any]:
+    """The :func:`value_report` fields from already-summed counts and exact amounts."""
     return {
         "fraud_count": fraud_n,
         "fraud_flagged_count": fraud_flagged_n,
@@ -314,6 +337,11 @@ def outcome_report(outcomes: Iterable[tuple[int, int]]) -> dict[str, Any]:
             fn += 1
         else:
             tn += 1
+    return _outcome_from_counts(tp, fp, fn, tn)
+
+
+def _outcome_from_counts(tp: int, fp: int, fn: int, tn: int) -> dict[str, Any]:
+    """The :func:`outcome_report` fields from confusion-matrix counts."""
     total = tp + fp + fn + tn
     return {
         "transactions": total,
@@ -430,4 +458,105 @@ def time_slice_report(
             "recall": _spread(slices, "recall"),
             "review_rate": _spread(slices, "review_rate"),
         },
+    }
+
+
+def _check_score(score: object) -> float:
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
+        raise ValueError("scores must be finite numbers")
+    return float(score)
+
+
+def operating_point_report(outcomes: Iterable[tuple[int, float, int, float]]) -> dict[str, Any]:
+    """What every score cut-off would have done, for ``(is_fraud, score, is_flagged, amount)``.
+
+    The served policy is one point on a curve: it flags a payment when its score reaches
+    the configured review threshold. A fraud team sizing an analyst queue asks the rest of
+    the curve: "if we raised the threshold, how much of the review load would go, and how
+    much fraud (by count and by value) would we stop catching?" This answers it from the
+    scores the policy already returned, without re-scoring anything.
+
+    There is one point per distinct observed score, highest first. Point ``t`` flags every
+    payment with ``score >= t`` (ties are never split: a threshold cannot separate payments
+    with the same score) and reports it with the same contract as the overall report:
+    :func:`outcome_report` counts, rates and Wilson intervals plus :func:`value_report`
+    money outcomes. ``payments_at_threshold`` counts the payments scoring exactly ``t``.
+    Because each point flags a strict superset of the one before, at most one point flags
+    exactly the payments the served policy flagged; it is marked ``served_policy`` and its
+    threshold is ``served_policy_threshold`` (``None`` when no cut-off reproduces the served
+    decisions, for example when the policy flagged nothing).
+
+    The points are counted in one pass over the rows sorted by score, so the cost grows
+    with the rows, not rows times thresholds. A score with many distinct values (a model
+    probability) gives one point per value; the v2 rule score is a sum of a few fixed
+    rule points, so it has few. Scores are heuristic queue priorities, not probabilities:
+    a cut-off's precision is what it was on these rows, not a calibrated fraud rate.
+
+    Evaluation only: labels are read after scoring and nothing here feeds a feature, a rule
+    or a model.
+    """
+    rows = [
+        (int(label), _check_score(score), bool(flagged), _money(amount))
+        for label, score, flagged, amount in outcomes
+    ]
+    if any(label not in (0, 1) for label, *_ in rows):
+        raise ValueError("labels must be binary")
+    total_fraud = sum(label for label, *_ in rows)
+    total_legit = len(rows) - total_fraud
+    fraud_value = sum((m for label, _, _, m in rows if label), Decimal(0))
+    legit_value = sum((m for label, _, _, m in rows if not label), Decimal(0))
+    served_count = sum(1 for *_, flagged, _ in rows if flagged)
+    ordered = sorted(rows, key=lambda row: -row[1])
+    tp = fp = 0
+    tp_value = fp_value = Decimal(0)
+    served_inside = 0  # served-flagged payments at or above the current cut-off
+    points: list[dict[str, Any]] = []
+    served_threshold: float | None = None
+    pos = 0
+    while pos < len(ordered):
+        threshold = ordered[pos][1]
+        end = pos
+        while end < len(ordered) and ordered[end][1] == threshold:
+            label, _, flagged, money = ordered[end]
+            if label:
+                tp += 1
+                tp_value += money
+            else:
+                fp += 1
+                fp_value += money
+            served_inside += flagged
+            end += 1
+        # Nested sets: the cut-off reproduces the served decisions exactly when it flags
+        # as many payments as the policy did and all of the policy's alerts are inside it.
+        served = served_count > 0 and tp + fp == served_count == served_inside
+        if served:
+            served_threshold = threshold
+        points.append(
+            {
+                "threshold": threshold,
+                "payments_at_threshold": end - pos,
+                **_outcome_from_counts(tp, fp, total_fraud - tp, total_legit - fp),
+                "value": _value_from_sums(
+                    total_fraud,
+                    tp,
+                    fraud_value,
+                    tp_value,
+                    total_legit,
+                    fp,
+                    legit_value,
+                    fp_value,
+                ),
+                "served_policy": served,
+            }
+        )
+        pos = end
+    return {
+        "rule": "flag when risk_score >= threshold",
+        "thresholds": len(points),
+        "served_policy_threshold": served_threshold,
+        "points": points,
+        "note": (
+            "One point per distinct observed score, highest first; counts at each point are "
+            "cumulative. Scores are heuristic queue priorities, not calibrated probabilities."
+        ),
     }
